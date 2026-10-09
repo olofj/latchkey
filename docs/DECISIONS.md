@@ -3814,6 +3814,40 @@ Decided:
   Some items are written for Olof, not a tester. `(owner only)` drops one;
   which ones to drop is left to the first few builds.
 
+## 2026-10-09 — F25: the app bar mutes the dashboard's chirps
+
+Since issue #10 the page's audio session is `playback`, so the
+dashboard's notification chirps (its own Web Audio oscillator tones) are
+heard through the silent switch, and each one pauses another app's
+music. Olof asked for a mute next to the gear, muted by default, with
+read-aloud left alone.
+
+Decided: `chirpsMuted` in UserDefaults (absent = muted) is the source of
+truth, one value for every gateway. The dashboard switches its chirps
+with its own per-browser `localStorage["mc-notification-sound"]`
+(`{enabled, volume, perCategory}`, default `enabled: true`) and re-reads
+it on a window `mc-notification-sound-changed` event; in the pinned
+0.7.1 bundle that module is `MemoryTab-e91XvJr7.js`, not the
+`useNotificationSound-*.js` the spec names. A main-frame,
+document-start script in the app's own world, gated on the gateway's
+origin, sets `enabled = !muted`, keeps the other fields and dispatches
+the event; on a toggle the same function runs in the live page.
+Read-aloud does not read the key, so it plays either way.
+
+The state is baked into the script, as F5's chip-row style bakes its
+origin. A user script cannot be removed (the M1 finding), so a toggle
+adds a newer script for every origin the web view has loaded; at the
+next document start they all run in order and the newest wins. One
+script per origin per toggle, gone with the web view. Each carries a
+generation number, so only the newest one's report is logged
+(`chirp-mute: muted|unmuted (applied|no-key)`).
+
+Known overlap: the dashboard's own Settings sound toggle still works on
+the phone, but Latchkey's state wins at the next load. The bundle check
+(`fake_gateway.py --check-bundle`, run by the session suite) pins the
+key, the event and the boolean `enabled` read, so a rename upstream
+fails a suite rather than letting chirps play behind a muted icon.
+
 ## 2026-10-15 — F27: vendored libtailscale at upstream 0.2.0
 
 **Decision:** the vendored libtailscale takes upstream

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | spec |
+| **Status** | built 2026-10-09 (§7); device check owed (§6) |
 | **Requested** | 2026-10-09, by Olof: "I noticed the app now plays the attention chirps/notification sounds. I don't think I want them on my phone all the time, and they interrupt background playing of music or podcasts. Can you add a mute icon next to settings at the top, perhaps? And make it muted by default. I think an explicit request to speak a section back to me is not expected to honor that mute setting; that's just for the chirps." |
 | **Touches** | App/Browser (app bar, page scripts), L1 harness |
 
@@ -89,3 +89,49 @@ pinned bundle and in the Diagnostics log.
 1. On the new build, music plays and a turn finishes: no chirp, no pause.
 2. Tap unmute: the next notification chirps.
 3. Muted, tap Speak on a reply: it is heard.
+
+## 7. Built, 2026-10-09
+
+As designed, with these specifics:
+
+- **The module's file.** The pinned 0.7.1 wheel has no
+  `useNotificationSound-*.js`; the sound module (the key, the event, the
+  `Tt()` reader and the oscillator player) is in `MemoryTab-e91XvJr7.js`.
+  The bundle check names that file. Its defaults are `{enabled: true,
+  volume: 0.35, perCategory: {all: "chime"}}`, and it reads each field on
+  its own, so a stored `{enabled}` alone is valid.
+- **Per-load state.** `PageScriptSources.chirpMute(origin:muted:generation:)`
+  bakes the origin and the state into the source, in the app's own world
+  (`latchkey-chirp-mute`). It is added at an origin's first load, as F5's
+  chip-row style is. User scripts cannot be removed, so a toggle adds a
+  newer one for every origin the web view has loaded. At the next document
+  start all of them run in order and the newest wins. The live page gets
+  `PageScriptSources.chirpMuteApply` through `callAsyncJavaScript`.
+- **Log line.** `chirp-mute: muted|unmuted (applied|no-key)`, logged from
+  the newest script's post at each load and from each toggle. `no-key` is
+  the normal first-load case: the dashboard writes the key only when its
+  own Settings change it. A toggle also logs `off-gateway` when the main
+  frame is not on the gateway, and `failed` when storage refuses the write.
+- **Test hooks.** `-UITestResetChirpMute` forgets the stored choice (a fresh
+  install); `-UITestNoChirpMute` installs no chirp script, the control.
+- **Icons.** `speaker.slash` / `speaker.wave.2`, on the gear's material
+  disc, at the gear's size.
+
+Tests:
+
+- L1 `testTheBarMutesTheChirpsAndReadAloudStillPlays` (`dashboard.py`'s
+  `chirps` page, a stub of the module): §5 items 1-4, plus the module's
+  first read being the muted one (`reads == 1`), no reload on the toggle
+  (same `doc`), and the labels. 33.9 s. With `-UITestNoChirpMute` on the
+  first launch it fails at item 1: `enabled: 1, reads: 1`.
+- Host: `app/scripts/test-chirp-mute.js` (run by `test-page-scripts.sh`,
+  34 checks) runs the exact scripts against a fake page, including a copy
+  of the dashboard's `Tt()` reader. Fails when the apply drops the other
+  fields (2 of 34).
+- Bundle: `fake_gateway.py`'s `REQUIRED_STRINGS` names the module's
+  `` `mc-notification-sound` ``, `` `mc-notification-sound-changed` ``,
+  ``typeof t.enabled==`boolean` `` and `createOscillator`; `--check-bundle`
+  (the session suite's preflight) fails when one is renamed. A
+  `REQUIRED_STRINGS` file missing from the bundle is now reported, not
+  skipped.
+
