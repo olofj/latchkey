@@ -226,6 +226,12 @@ REQUIRED_STRINGS = {
     "static/dist/assets/client-D5eTcPHC.js": ["mc-auth-required", "mc-auth-cleared", "mc-session-expired",
                                               "X-Auth-Required", "/api/auth/refresh"],
     "static/dist/assets/main-BkIou08w.js": ["refresh_chain_revoked", "/api/auth/me"],
+    # F25: the sound module's settings key, the event it re-reads them on,
+    # and its boolean `enabled` (PageScriptSources.chirpSettingsKey/Event).
+    # The backticks are the minifier's literals: the key alone is a prefix
+    # of the event's name.
+    "static/dist/assets/MemoryTab-e91XvJr7.js": ["`mc-notification-sound`", "`mc-notification-sound-changed`",
+                                                 "typeof t.enabled==`boolean`", "createOscillator"],
 }
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -371,6 +377,9 @@ def check_bundle(dist):
     for rel, needles in REQUIRED_STRINGS.items():
         body = b.read(rel)
         if body is None:
+            # A pinned file's absence is reported above; any other's here.
+            if rel not in PINNED_FILES:
+                problems.append("%s is missing" % rel)
             continue
         for n in needles:
             if n.encode() not in body:
