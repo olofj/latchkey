@@ -645,6 +645,12 @@ SPEAK = """<!doctype html><meta charset=utf-8>
 var r = {page: "speak", doc: Math.random().toString(36).slice(2),
          audio_session: navigator.audioSession ? navigator.audioSession.type : "absent",
          auto: "pending", auto_state: "", tap: "pending", tap_state: ""};
+// F25: the chirps' setting on this origin as the page loaded, so a test can
+// show read-aloud plays while they are muted. "absent" when nothing stored.
+try {
+  var chirps = JSON.parse(localStorage.getItem("mc-notification-sound"));
+  r.chirps_enabled = chirps && typeof chirps.enabled === "boolean" ? chirps.enabled : "absent";
+} catch (e) { r.chirps_enabled = "absent"; }
 function report() {
   fetch("/__report", {method: "POST", body: JSON.stringify(r)}).catch(function () {});
 }
@@ -741,6 +747,44 @@ setInterval(report, 1000);
 </script>"""
 
 
+# F25's page: a stub of KiroCrew 0.7.1's notification-sound module
+# (MemoryTab-e91XvJr7.js, Tt() and the hook around it). It reads
+# localStorage["mc-notification-sound"] once when it starts, as the hook's
+# mount does, and again on a window "mc-notification-sound-changed" event or
+# a "storage" event for the key. "enabled" is what it read last (the
+# module's default is true), "reads" how often it read, "doc" changes only
+# with a new document, so a live change can be told from a reload.
+CHIRPS = """<!doctype html><meta charset=utf-8>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chirps</title>
+<p style="font:20px -apple-system;margin:60px 20px">Chirps</p>
+<script>
+var KEY = "mc-notification-sound";
+var r = {page: "chirps", doc: Math.random().toString(36).slice(2),
+         enabled: null, volume: null, reads: 0, events: 0};
+function report() {
+  fetch("/__report", {method: "POST", body: JSON.stringify(r)}).catch(function () {});
+}
+function read() {
+  var s = {enabled: true, volume: 0.35};
+  try {
+    var raw = localStorage.getItem(KEY);
+    if (raw) {
+      var t = JSON.parse(raw);
+      if (typeof t.enabled === "boolean") s.enabled = t.enabled;
+      if (typeof t.volume === "number") s.volume = t.volume;
+    }
+  } catch (e) {}
+  r.enabled = s.enabled; r.volume = s.volume; r.reads++;
+  report();
+}
+read();
+window.addEventListener("mc-notification-sound-changed", function () { r.events++; read(); });
+window.addEventListener("storage", function (e) { if (e.key === null || e.key === KEY) read(); });
+setInterval(report, 1000);
+</script>"""
+
+
 def speak_wav():
     """0.3 s of 440 Hz, 16-bit mono PCM: what SPEAK's synthesize() fetches."""
     rate, n = 22050, 6615
@@ -752,9 +796,10 @@ def speak_wav():
 
 
 # What /__mode?root= accepts: the page, the probes, F6's page, F17's,
-# F23's, issue #10's and F24's. "single", "handoff*", "voice", "speak" and
-# "panes" are not PROBEs: they report to /__report, not /__inset-report.
-ROOTS = ("page",) + PROBES + ("single",) + tuple(HANDOFF_ROOTS) + ("voice", "speak", "panes")
+# F23's, issue #10's, F24's and F25's. "single", "handoff*", "voice",
+# "speak", "panes" and "chirps" are not PROBEs: they report to /__report,
+# not /__inset-report.
+ROOTS = ("page",) + PROBES + ("single",) + tuple(HANDOFF_ROOTS) + ("voice", "speak", "panes", "chirps")
 
 
 def away_origin():
@@ -844,6 +889,8 @@ class Page(HandshakeInThread, BaseHTTPRequestHandler):
             return self.body(SPEAK.encode(), "text/html; charset=utf-8")
         if ROOT_PROBE == "panes" and path in ("/", "/index.html"):
             return self.body(PANES.encode(), "text/html; charset=utf-8")
+        if ROOT_PROBE == "chirps" and path in ("/", "/index.html"):
+            return self.body(CHIRPS.encode(), "text/html; charset=utf-8")
         if ROOT_PROBE in HANDOFF_ROOTS and path in ("/", "/index.html"):
             page = f6(HANDOFF).replace("__AUTO__", HANDOFF_ROOTS[ROOT_PROBE])
             return self.body(page.encode(), "text/html; charset=utf-8")

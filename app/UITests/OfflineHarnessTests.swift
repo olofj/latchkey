@@ -1138,6 +1138,66 @@ final class OfflineHarnessTests: XCTestCase {
         XCTAssertEqual(afterLeft["top"] as? Int, short["top"] as? Int, "the left-edge swipe scrolled the chat: \(afterLeft)")
     }
 
+    // MARK: - F25: the app bar mutes the dashboard's chirps
+
+    /// The chirps are muted on a first launch, before the dashboard's sound
+    /// module first reads its setting (`dashboard.py`'s CHIRPS, a stub of
+    /// it); the bar's speaker unmutes them in the live page; the choice
+    /// survives a relaunch; and read-aloud (issue #10's SPEAK) still plays
+    /// while they are muted. Fails with `-UITestNoChirpMute`: the first
+    /// read is the module's default, `enabled: true`.
+    func testTheBarMutesTheChirpsAndReadAloudStillPlays() async throws {
+        let host = "dash.tail-scale.ts.net"
+        func isChirps(_ r: [String: Any]) -> Bool { r["page"] as? String == "chirps" && r["enabled"] is Bool }
+        try await Self.post("\(Self.dashboardControl)/__mode?root=chirps")
+        var app = launch(gateway: Self.gateway, suffix: Self.tailnetSuffix, peers: ["dash"],
+                         extra: ["-UITestResetChirpMute"])
+        defer { app.terminate() }
+
+        // 1. First launch: muted, at the module's first read.
+        let first = try await waitForReport(host: host, timeout: 40, until: isChirps)
+        XCTAssertEqual(first["enabled"] as? Bool, false, "first launch, the module's first read: \(first)")
+        XCTAssertEqual(first["reads"] as? Int, 1, "muted before the first read, not after it: \(first)")
+        let mute = app.buttons["appbar.mute"]
+        XCTAssertTrue(mute.waitForExistence(timeout: 10), "the speaker in the app bar")
+        XCTAssertEqual(mute.label, "Unmute notification sounds")
+
+        // 2. A tap unmutes the live page: the module hears the event, no reload.
+        mute.tap()
+        let live = try await waitForReport(host: host, timeout: 10) { isChirps($0) && $0["enabled"] as? Bool == true }
+        XCTAssertEqual(live["doc"] as? String, first["doc"] as? String, "unmuted without a reload: \(live)")
+        XCTAssertGreaterThanOrEqual(live["events"] as? Int ?? 0, 1, "through the change event: \(live)")
+        XCTAssertEqual(mute.label, "Mute notification sounds")
+
+        // 3. Relaunched, still unmuted.
+        app.terminate()
+        app = launch(gateway: Self.gateway, suffix: Self.tailnetSuffix, peers: ["dash"], reset: false)
+        let again = try await waitForReport(host: host, timeout: 40) {
+            isChirps($0) && $0["doc"] as? String != first["doc"] as? String
+        }
+        XCTAssertEqual(again["enabled"] as? Bool, true, "unmuted after a relaunch: \(again)")
+        let unmuted = app.buttons["appbar.mute"]
+        XCTAssertTrue(unmuted.waitForExistence(timeout: 10), "the speaker after a relaunch")
+        XCTAssertEqual(unmuted.label, "Mute notification sounds")
+
+        // Muted again, then relaunched onto read-aloud.
+        unmuted.tap()
+        _ = try await waitForReport(host: host, timeout: 10) {
+            isChirps($0) && $0["doc"] as? String == again["doc"] as? String && $0["enabled"] as? Bool == false
+        }
+        app.terminate()
+        try await Self.post("\(Self.dashboardControl)/__mode?root=speak")
+        app = launch(gateway: Self.gateway, suffix: Self.tailnetSuffix, peers: ["dash"], reset: false)
+
+        // 4. Muted, read-aloud plays.
+        let speak = try await waitForReport(host: host, timeout: 40) {
+            $0["page"] as? String == "speak" && $0["auto"] as? String != "pending"
+        }
+        XCTAssertEqual(speak["chirps_enabled"] as? Bool, false, "the chirps are muted on this page: \(speak)")
+        XCTAssertEqual(speak["auto"] as? String, "ended", "read-aloud while muted: \(speak)")
+        XCTAssertEqual(app.buttons["appbar.mute"].label, "Unmute notification sounds")
+    }
+
     // MARK: - R2: the sign-in token leaves the address
 
     /// The page navigates to /?token=… the way the dashboard's own paste
