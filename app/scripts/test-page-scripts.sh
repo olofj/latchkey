@@ -72,6 +72,24 @@ EOF10
 xcrun swiftc -O App/Browser/PageScriptSources.swift "$OUT/main.swift" -o "$OUT/print-audio"
 "$OUT/print-audio" | node scripts/test-audio-session.js
 
+# F25: the chirp mute, its apply function and its per-origin document-start
+# script, against a fake localStorage and window; plus an origin it refuses.
+cat > "$OUT/main.swift" <<'EOF11'
+import Foundation
+let origin = "https://gw.tail-scale.ts.net"
+let payload: [String: Any] = [
+    "apply": PageScriptSources.chirpMuteApply, "origin": origin,
+    "key": PageScriptSources.chirpSettingsKey, "event": PageScriptSources.chirpSettingsEvent,
+    "handler": PageScriptSources.chirpMuteHandler,
+    "muted": PageScriptSources.chirpMute(origin: origin, muted: true, generation: 0) ?? "",
+    "unmuted": PageScriptSources.chirpMute(origin: origin, muted: false, generation: 1) ?? "",
+    "refused": PageScriptSources.chirpMute(origin: "https://x.example');alert(1);('", muted: true,
+                                           generation: 0).map { $0 as Any } ?? NSNull()]
+print(String(data: try! JSONSerialization.data(withJSONObject: payload), encoding: .utf8)!)
+EOF11
+xcrun swiftc -O App/Browser/PageScriptSources.swift "$OUT/main.swift" -o "$OUT/print-chirp-mute"
+"$OUT/print-chirp-mute" | node scripts/test-chirp-mute.js
+
 # F15 §4a: the app bar's finger observer, run against a fake window.
 cat > "$OUT/main.swift" <<'EOF5'
 import Foundation

@@ -729,9 +729,7 @@ enum PageScriptSources {
     /// text is substituted into a string literal, so a quote or a backslash
     /// must never reach it. `GatewayAddress.origin(of:)` cannot produce one.
     nonisolated static func chipRowStyle(origin: String) -> String? {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789.-:/[]")
-        guard origin.hasPrefix("https://") || origin.hasPrefix("http://"),
-              origin.allSatisfy({ allowed.contains($0) }) else { return nil }
+        guard isScriptSafeOrigin(origin) else { return nil }
         return """
         (function () {
           try {
@@ -744,6 +742,72 @@ enum PageScriptSources {
           } catch (e) {
             // Never break the page over this: without it, the page is
             // exactly the bundle's own.
+          }
+        })();
+        """
+    }
+
+    /// True for a plain lowercase `scheme://host[:port]` that may be baked
+    /// into a script's string literal: no quote or backslash can reach it.
+    nonisolated static func isScriptSafeOrigin(_ origin: String) -> Bool {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789.-:/[]")
+        return (origin.hasPrefix("https://") || origin.hasPrefix("http://"))
+            && origin.allSatisfy({ allowed.contains($0) })
+    }
+
+    /// The dashboard's notification-sound settings key and the event it
+    /// re-reads them on (F25). KiroCrew 0.7.1 keeps them in its sound
+    /// module (`MemoryTab-*.js`): `{enabled, volume, perCategory}`, default
+    /// `enabled: true`. `fake_gateway.py`'s bundle check pins both names.
+    nonisolated static let chirpSettingsKey = "mc-notification-sound"
+    nonisolated static let chirpSettingsEvent = "mc-notification-sound-changed"
+
+    /// A JS function expression, `function (muted)`, that sets the
+    /// dashboard's chirps to `!muted` (F25). It keeps every other field of
+    /// the stored settings, writes them back and dispatches the dashboard's
+    /// change event, which the page listens for on `window`; a DOM event
+    /// reaches the page's listeners from any content world. Returns
+    /// `applied` when a settings object was there, `no-key` when there was
+    /// none (or it did not parse) and a fresh `{enabled}` was written, which
+    /// the dashboard fills from its own defaults, or `failed` when storage
+    /// refused the write. Never throws.
+    nonisolated static let chirpMuteApply = """
+    function (muted) {
+      var key = '\(chirpSettingsKey)';
+      var prior = null;
+      try { prior = JSON.parse(window.localStorage.getItem(key)); } catch (e) { prior = null; }
+      var had = !!prior && typeof prior === 'object' && !Array.isArray(prior);
+      var next = had ? prior : {};
+      next.enabled = !muted;
+      try { window.localStorage.setItem(key, JSON.stringify(next)); } catch (e) { return 'failed'; }
+      try { window.dispatchEvent(new CustomEvent('\(chirpSettingsEvent)')); } catch (e) {}
+      return had ? 'applied' : 'no-key';
+    }
+    """
+
+    /// The name `chirpMute` posts to, in the app's own content world.
+    nonisolated static let chirpMuteHandler = "latchkeyChirpMute"
+
+    /// The document-start script that applies the mute state to `origin`'s
+    /// dashboard before its sound module first reads it (F25). The state
+    /// and the origin are baked in: a user script cannot be removed (the
+    /// M1 finding), so a toggle adds a newer one, which runs after this one
+    /// and wins. `generation` tells the app which post is the newest
+    /// script's. Posts `{status, muted, generation}` to `chirpMuteHandler`.
+    ///
+    /// `nil` for an origin that is not a plain `scheme://host[:port]`.
+    nonisolated static func chirpMute(origin: String, muted: Bool, generation: Int) -> String? {
+        guard isScriptSafeOrigin(origin) else { return nil }
+        return """
+        (function () {
+          try {
+            if (window.location.origin !== '\(origin)') { return; }
+            var status = (\(chirpMuteApply))(\(muted));
+            window.webkit.messageHandlers.\(chirpMuteHandler).postMessage(
+              {status: status, muted: \(muted), generation: \(generation)});
+          } catch (e) {
+            // Never break the page over this: the chirps are then the
+            // dashboard's own setting.
           }
         })();
         """

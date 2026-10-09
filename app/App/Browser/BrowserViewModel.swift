@@ -236,6 +236,15 @@ final class BrowserViewModel: NSObject, ObservableObject {
     /// scripts are only ever added (the M1 finding), so each origin is added
     /// once, at its first `loadResolved`; empty again after `unloadWebView`.
     private var chipRowStyleOrigins: Set<String> = []
+    /// Origins this web view's controller has F25's chirp-mute script for,
+    /// added at each origin's first `loadResolved` and again, with the new
+    /// state, at every toggle; empty again after `unloadWebView`.
+    private var chirpMuteOrigins: Set<String> = []
+    /// Bumped by every toggle. The scripts carry it, so only the newest
+    /// one's report is logged: the older ones ran first and lost.
+    private var chirpMuteGeneration = 0
+    /// `-UITestNoChirpMute`: F25's control, no chirp scripts at all.
+    private let chirpMuteDisabled = TestHooks.flag("-UITestNoChirpMute")
     /// Bumped by every `loadResolved`, so a compile that finishes after a
     /// later load was asked for starts nothing (F6 §4.3, coalescing).
     private var loadGeneration = 0
@@ -331,6 +340,11 @@ final class BrowserViewModel: NSObject, ObservableObject {
             .sink { [weak self] _ in self?.reloadIfContentProcessDiedInBackground() }
             .store(in: &observers)
 #endif
+        // F25: the app bar's mute, for every gateway this view has loaded.
+        NotificationCenter.default.publisher(for: ChirpMute.changed)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.chirpMuteChanged() }
+            .store(in: &observers)
     }
 
     var hasWebView: Bool { webView != nil }
@@ -364,6 +378,13 @@ final class BrowserViewModel: NSObject, ObservableObject {
         }
         PageScripts.installAppBarObserver(into: configuration.userContentController) { [weak self] sample in
             self?.appBar.observe(sample)
+        }
+        if chirpMuteDisabled {
+            logger.log("chirp-mute: not installed (-UITestNoChirpMute)")
+        } else {
+            PageScripts.installChirpMuteHandler(into: configuration.userContentController) { [weak self] report, frame in
+                self?.noteChirpMute(report, from: frame)
+            }
         }
         session?.install(into: configuration.userContentController, host: self)
         configureWebView?(configuration)
@@ -451,6 +472,7 @@ final class BrowserViewModel: NSObject, ObservableObject {
         // must not load into the next view.
         installedRulesIdentifier = nil
         chipRowStyleOrigins = []
+        chirpMuteOrigins = []
         loadGeneration += 1
         isLoading = false
         estimatedProgress = 0
@@ -707,6 +729,7 @@ final class BrowserViewModel: NSObject, ObservableObject {
         }
         allowedOrigin = origin
         installChipRowStyle(for: origin)
+        installChirpMute(for: origin)
         let generation = loadGeneration
         let allowCDNs = allowWidgetCDNs()
         let identifier = ContentRules.identifier(forOrigin: origin, allowCDNs: allowCDNs)
@@ -749,6 +772,57 @@ final class BrowserViewModel: NSObject, ObservableObject {
         } else {
             logger.log("Chip-row style not installed: the origin is not a plain scheme://host[:port]")
         }
+    }
+
+    /// F25: the chirp-mute script for `origin`, before its first load in
+    /// this web view, with the state as it is now.
+    private func installChirpMute(for origin: String) {
+        guard !chirpMuteDisabled, !chirpMuteOrigins.contains(origin),
+              let controller = webView?.configuration.userContentController else { return }
+        chirpMuteOrigins.insert(origin)
+        if !PageScripts.addChirpMute(into: controller, origin: origin, muted: ChirpMute.muted,
+                                     generation: chirpMuteGeneration) {
+            logger.log("chirp-mute: not installed, the origin is not a plain scheme://host[:port]")
+        }
+    }
+
+    /// F25: the owner toggled the mute. Every origin this view has loaded
+    /// gets a newer script, so the next load applies the new state, and the
+    /// page on screen gets it now, without a reload.
+    private func chirpMuteChanged() {
+        guard !chirpMuteDisabled, let webView else { return }
+        let muted = ChirpMute.muted
+        chirpMuteGeneration += 1
+        let controller = webView.configuration.userContentController
+        for origin in chirpMuteOrigins.sorted() {
+            _ = PageScripts.addChirpMute(into: controller, origin: origin, muted: muted,
+                                         generation: chirpMuteGeneration)
+        }
+        let state = muted ? "muted" : "unmuted"
+        guard let allowedOrigin, let page = webView.url,
+              GatewayAddress.origin(of: page.absoluteString) == allowedOrigin else {
+            logger.log("chirp-mute: \(state) (off-gateway)")
+            return
+        }
+        Task {
+            let status: String
+            do {
+                status = try await webView.callAsyncJavaScript(
+                    "return (\(PageScriptSources.chirpMuteApply))(muted);", arguments: ["muted": muted],
+                    in: nil, contentWorld: ChirpMute.world) as? String ?? "no-result"
+            } catch {
+                status = "failed: \(LogRedaction.describe(error))"
+            }
+            logger.log("chirp-mute: \(state) (\(status))")
+        }
+    }
+
+    /// F25: a document-start chirp-mute script's report. Only the newest
+    /// script's, and only from the gateway's origin, is logged.
+    private func noteChirpMute(_ report: PageScripts.ChirpMuteReport, from frame: WKFrameInfo) {
+        guard report.generation == chirpMuteGeneration,
+              SessionManager.matches(frame.securityOrigin, sessionOrigin) else { return }
+        logger.log("chirp-mute: \(report.muted ? "muted" : "unmuted") (\(report.status))")
     }
 
     private func installThenLoad(_ url: URL, origin: String, allowCDNs: Bool,

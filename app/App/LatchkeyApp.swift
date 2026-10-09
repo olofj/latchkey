@@ -39,6 +39,8 @@ struct LatchkeyApp: App {
         // F16 §6.4: from before any node or relay starts.
         if TestHooks.flag("-UITestMainThreadMonitor") { MainThreadStallMonitor.shared.start() }
 #endif
+        // F25: before any web view reads the chirp mute.
+        ChirpMute.resetForTestingIfAsked()
         if !Self.harnessMode {
             _workspaceManager = State(initialValue: WorkspaceManager())
             // F3: the inbox is swept, and any waiting share read, at launch.

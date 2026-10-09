@@ -114,6 +114,8 @@ struct AppBar: View {
                         if showsSignIn { signIn }
                         Spacer(minLength: 0)
                     }
+                    // F25: the chirps' mute, left of the gear.
+                    ChirpMuteButton()
                     settings
                 }
                 .padding(.horizontal, 6)

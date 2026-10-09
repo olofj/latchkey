@@ -18,8 +18,9 @@
 //  reporter, the app bar's observer, then the session bridge. Each is an
 //  IIFE in its own world, so the order does not matter functionally; it
 //  is fixed so nobody has to wonder. F5's
-//  chip-row style is the one added later, at the first load of an origin,
-//  because it carries that origin. No code
+//  chip-row style and F25's chirp mute are added later, at the first load
+//  of an origin, because they carry that origin; the chirp mute is added
+//  again at each toggle, where order does matter: the newest wins. No code
 //  path removes a user script at runtime (`removeAllUserScripts` removes
 //  every one of them, the M1 finding), and `removeAllContentRuleLists`
 //  touches no script.
@@ -130,6 +131,38 @@ enum PageScripts {
         return true
     }
 
+    /// Adds F25's chirp-mute script for `origin` with the state `muted`.
+    /// Main frame only, at document start, in `ChirpMute.world`; like the
+    /// chip-row style it carries its origin, so it is added at the first
+    /// load of `origin`, and again at each toggle with the new state (the
+    /// newest runs last and wins). False when the origin is refused.
+    static func addChirpMute(into controller: WKUserContentController, origin: String,
+                             muted: Bool, generation: Int) -> Bool {
+        guard let source = PageScriptSources.chirpMute(origin: origin, muted: muted,
+                                                       generation: generation) else { return false }
+        controller.addUserScript(WKUserScript(source: source,
+                                              injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: true,
+                                              in: ChirpMute.world))
+        return true
+    }
+
+    /// What a chirp-mute script reports.
+    struct ChirpMuteReport {
+        let status: String
+        let muted: Bool
+        let generation: Int
+    }
+
+    /// Installs the handler the chirp-mute scripts post to. `onReport` gets
+    /// each well-formed main-frame post with its frame; the caller checks
+    /// the origin. Called once per web view, before its first navigation.
+    static func installChirpMuteHandler(into controller: WKUserContentController,
+                                        onReport: @escaping (ChirpMuteReport, WKFrameInfo) -> Void) {
+        controller.add(ChirpMuteHandler(onReport), contentWorld: ChirpMute.world,
+                       name: PageScriptSources.chirpMuteHandler)
+    }
+
     /// The app's own world for `PageScriptSources.calmShell`.
     static let calmShellWorld = WKContentWorld.world(name: "latchkey-calm-shell")
 
@@ -221,6 +254,23 @@ private final class BlockedMarkerHandler: NSObject, WKScriptMessageHandler {
         default:
             return
         }
+    }
+}
+
+/// Decodes the chirp-mute scripts' posts; anything malformed is dropped.
+private final class ChirpMuteHandler: NSObject, WKScriptMessageHandler {
+    let onReport: (PageScripts.ChirpMuteReport, WKFrameInfo) -> Void
+    init(_ onReport: @escaping (PageScripts.ChirpMuteReport, WKFrameInfo) -> Void) {
+        self.onReport = onReport
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
+              let status = body["status"] as? String,
+              ["applied", "no-key", "failed"].contains(status),
+              let muted = body["muted"] as? Bool,
+              let generation = (body["generation"] as? NSNumber)?.intValue else { return }
+        onReport(.init(status: status, muted: muted, generation: generation), message.frameInfo)
     }
 }
 
