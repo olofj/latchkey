@@ -169,9 +169,9 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 import zipfile
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
-from tls_accept import HandshakeInThread, wrap_listener
+from tls_accept import HandshakeInThread, LocalServer, LocalServer6, wrap_listener
 from urllib.parse import parse_qs, urlsplit
 
 # ---------------------------------------------------------------- the pin --
@@ -1281,10 +1281,6 @@ class Control(BaseHTTPRequestHandler):
         return self.reply({"error": "not found"}, 404)
 
 
-class V6Server(ThreadingHTTPServer):
-    address_family = socket.AF_INET6
-
-
 SD_LISTEN_FDS_START = 3
 
 
@@ -1313,8 +1309,8 @@ def inherited_listeners():
 
 
 def server_on(sock, handler):
-    """A ThreadingHTTPServer on an already bound and listening socket."""
-    srv = ThreadingHTTPServer(sock.getsockname()[:2], handler, bind_and_activate=False)
+    """A LocalServer on an already bound and listening socket."""
+    srv = LocalServer(sock.getsockname()[:2], handler, bind_and_activate=False)
     srv.socket.close()
     srv.socket = sock
     srv.server_address = sock.getsockname()
@@ -1408,16 +1404,16 @@ def main():
     if inherited:
         pages = [server_on(s, Page) for s in inherited]
     else:
-        pages = [ThreadingHTTPServer(("127.0.0.1", a.port), Page)]
+        pages = [LocalServer(("127.0.0.1", a.port), Page)]
         try:
-            pages.append(V6Server(("::1", a.port), Page))
+            pages.append(LocalServer6(("::1", a.port), Page))
         except OSError:
             pass
     for s in pages:
         s.socket = wrap_listener(ctx, s.socket)   # handshake per connection (tls_accept)
         servers.append(s)
     if not a.no_control:
-        servers.append(ThreadingHTTPServer(("127.0.0.1", a.control_port), Control))
+        servers.append(LocalServer(("127.0.0.1", a.control_port), Control))
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
     print("fake gateway (KiroCrew %s) https://%s -> %s, control %s, cookies mc_*_%d, expire-in %s"

@@ -31,8 +31,10 @@ import socket
 import struct
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
+
+from tls_accept import LocalServer
 
 J_LOCK = threading.Lock()
 EVENTS = []
@@ -246,7 +248,7 @@ def main():
     listen()
     print("socks5 listening on %s:%d" % (ARGS.host, ARGS.port), flush=True)
     if ARGS.control_port:
-        ctl = ThreadingHTTPServer(("127.0.0.1", ARGS.control_port), Control)
+        ctl = LocalServer(("127.0.0.1", ARGS.control_port), Control)
         threading.Thread(target=ctl.serve_forever, daemon=True).start()
         print("socks5 control http://127.0.0.1:%d/journal" % ARGS.control_port, flush=True)
     try:

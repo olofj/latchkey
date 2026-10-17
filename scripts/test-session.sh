@@ -203,8 +203,10 @@ say "harness up"
 # Every server says it is this instance, as the tests' setUp will require.
 for url in "http://127.0.0.1:$P_GW_CONTROL_PORT/__state" "http://127.0.0.1:$P_GW2_CONTROL_PORT/__state" \
            "http://127.0.0.1:$P_PROXY_CONTROL_PORT/state"; do
-    curl -s "$url" | grep -q "\"instance\": *\"$INSTANCE\"" \
-        || { echo "error: $url is not harness instance $INSTANCE" >&2; exit 1; }
+    state=$(curl -s --max-time 5 "$url") \
+        || { echo "error: $url does not answer (curl exit $?)" >&2; exit 1; }
+    grep -q "\"instance\": *\"$INSTANCE\"" <<<"$state" \
+        || { echo "error: $url is not harness instance $INSTANCE: ${state:0:200}" >&2; exit 1; }
 done
 
 # -------------------------------------------------------------------- tests --

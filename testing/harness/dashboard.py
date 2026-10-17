@@ -85,9 +85,9 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
-from tls_accept import HandshakeInThread, wrap_listener
+from tls_accept import HandshakeInThread, LocalServer, LocalServer6, wrap_listener
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -1114,10 +1114,6 @@ class Control(BaseHTTPRequestHandler):
         return self.reply({"error": "not found"}, 404)
 
 
-class V6Server(ThreadingHTTPServer):
-    address_family = socket.AF_INET6
-
-
 def ws_drop_probe(port, control_port, ca):
     """Self-test (make check): an open WebSocket is counted by /__state, gets
     what POST /__ws_push sends, twice, and is cut by POST /__drop_ws within
@@ -1201,16 +1197,16 @@ def main():
     ctx.load_cert_chain(a.cert, a.key)
     ctx.sni_callback = count_handshake
 
-    v4 = ThreadingHTTPServer(("127.0.0.1", a.port), Page)
+    v4 = LocalServer(("127.0.0.1", a.port), Page)
     v4.socket = wrap_listener(ctx, v4.socket)   # handshake per connection (tls_accept)
     servers = [v4]
     try:
-        v6 = V6Server(("::1", a.port), Page)
+        v6 = LocalServer6(("::1", a.port), Page)
         v6.socket = wrap_listener(ctx, v6.socket)
         servers.append(v6)
     except OSError as e:
         print("dashboard: no IPv6 loopback (%s); IPv4 only" % e, flush=True)
-    control = ThreadingHTTPServer(("127.0.0.1", a.control_port), Control)
+    control = LocalServer(("127.0.0.1", a.control_port), Control)
     servers.append(control)
 
     for s in servers:

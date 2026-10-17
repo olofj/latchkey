@@ -17,8 +17,29 @@ timed: WebSocket and SSE connections stay open as long as the tests keep them.
 """
 
 import socket
+import socketserver
+from http.server import ThreadingHTTPServer
 
 HANDSHAKE_TIMEOUT = 10  # seconds; a loopback handshake takes milliseconds
+
+
+class LocalServer(ThreadingHTTPServer):
+    """A ThreadingHTTPServer that does not look up its own name.
+
+    HTTPServer.server_bind calls socket.getfqdn() on the bound address, a
+    reverse DNS query, between bind() and listen(). On this host it goes to
+    the tailnet's resolver, and when that is slow every listener after the
+    first opens seconds late: the fakes' control ports refused the checks
+    that ran as soon as the page port listened (2026-10-16, all 8 shards).
+    Nothing reads server_name."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class LocalServer6(LocalServer):
+    address_family = socket.AF_INET6
 
 
 def wrap_listener(ctx, sock):

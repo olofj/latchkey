@@ -147,8 +147,10 @@ harness-up: certs harness-down  ## Start the fake dashboard + stub proxy
 		> $(PROXY_LOG) 2>&1 & echo $$! > $(PROXY_PID)
 	@# Wait for OUR processes to listen. Checking the port alone is what let
 	@# the stray above masquerade as a healthy harness, so verify the pid we
-	@# started is both alive and the one holding the port.
-	@for spec in "$(DASH_PORT):$(DASH_PID):$(DASH_LOG)" "$(PROXY_PORT):$(PROXY_PID):$(PROXY_LOG)"; do \
+	@# started is both alive and the one holding the port -- every port it
+	@# opens, the control ports too: they bind after the main listener.
+	@for spec in "$(DASH_PORT):$(DASH_PID):$(DASH_LOG)" "$(DASH_CONTROL_PORT):$(DASH_PID):$(DASH_LOG)" \
+	            "$(PROXY_PORT):$(PROXY_PID):$(PROXY_LOG)" "$(PROXY_CONTROL_PORT):$(PROXY_PID):$(PROXY_LOG)"; do \
 	    port=$${spec%%:*}; rest=$${spec#*:}; pidfile=$${rest%%:*}; log=$${rest#*:}; \
 	    pid=$$(cat $$pidfile); \
 	    ok=0; \
@@ -229,15 +231,20 @@ gateway-up: certs gateway-down  ## Start the fake KiroCrew gateway (GW_EXPIRE_IN
 	@$(PY) fake_gateway.py --port $(GW_PORT) --control-port $(GW_CONTROL_PORT) --host $(GW_HOST) \
 		--instance $(INSTANCE) --cert server.pem --key server.key --expire-in $(GW_EXPIRE_IN) \
 		> $(GW_LOG) 2>&1 & echo $$! > $(GW_PID)
-	@pid=$$(cat $(GW_PID)); ok=0; \
-	for i in $$(seq 1 100); do \
-	    if ! kill -0 $$pid 2>/dev/null; then \
-	        echo "error: the fake gateway exited during startup:" >&2; cat $(GW_LOG) >&2; exit 1; \
-	    fi; \
-	    if lsof -nP -iTCP:$(GW_PORT) -sTCP:LISTEN -t 2>/dev/null | grep -qx "$$pid"; then ok=1; break; fi; \
-	    sleep 0.1; \
-	done; \
-	if [ $$ok -ne 1 ]; then echo "error: the fake gateway is not listening after 10s" >&2; cat $(GW_LOG) >&2; exit 1; fi
+	@# Both ports: the control port binds after the page port, and the
+	@# self-test and the suite's instance probe go to it first.
+	@pid=$$(cat $(GW_PID)); \
+	for port in $(GW_PORT) $(GW_CONTROL_PORT); do \
+	    ok=0; \
+	    for i in $$(seq 1 100); do \
+	        if ! kill -0 $$pid 2>/dev/null; then \
+	            echo "error: the fake gateway exited during startup:" >&2; cat $(GW_LOG) >&2; exit 1; \
+	        fi; \
+	        if lsof -nP -iTCP:$$port -sTCP:LISTEN -t 2>/dev/null | grep -qx "$$pid"; then ok=1; break; fi; \
+	        sleep 0.1; \
+	    done; \
+	    if [ $$ok -ne 1 ]; then echo "error: the fake gateway is not listening on :$$port after 10s" >&2; cat $(GW_LOG) >&2; exit 1; fi; \
+	done
 	@echo "::: fake gateway up — https://$(GW_HOST) via the stub, :$(GW_PORT), control :$(GW_CONTROL_PORT) :::"
 
 .PHONY: gateway-down
