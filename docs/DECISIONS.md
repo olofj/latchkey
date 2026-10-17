@@ -3841,3 +3841,39 @@ and 38/39 on the tree before the update (`eedec409c`), the same test
 failing in both, `ShareTests/testSignedOutMidShareThenResumed` (no
 result within 45 s); a first run here had 5 other failures that did not
 recur. The device check (F27 §6) is open.
+
+## 2026-10-16 — The harness's fakes skip HTTPServer's own-name lookup
+
+**Decision:** the fake dashboard, the stub proxy's control port and the
+fake gateway bind through `tls_accept.LocalServer`, a
+`ThreadingHTTPServer` whose `server_bind` skips `socket.getfqdn()`.
+`harness-up` and `gateway-up` wait until their pid holds every port it
+opens, the control ports included, not only the first.
+
+**Why:** `HTTPServer.server_bind` resolves the bound address between
+`bind()` and `listen()`. On this host the reverse lookup of 127.0.0.1 and
+::1 goes to the tailnet's resolver (100.100.100.100 first), and when that
+is slow each listener after the first opens seconds late. The Makefile
+waited for the page port alone, so the next step reached a control port
+that was not listening: `gateway-check` failed on `/__reset` with
+"Connection refused" (07:52), and the suite's instance probe reported
+"is not harness instance N" for a port that had not answered at all
+(07:29), on all eight shards each time. The wheel and certificates were
+intact, and no stray held a port. Nothing reads `server_name`.
+
+**Evidence:** with a 1 s delay injected into `socket.getfqdn`
+(`sitecustomize` on `PYTHONPATH`), `make gateway-check` failed exactly
+as in the 07:52 log, with an empty gateway log (its "up" line follows
+the control bind), and passes after the change. Session suite on main
+afterwards: 39/39 twice in a row.
+
+Two ShareTests (`testSignedOutMidShareThenResumed`,
+`testAnAddressedShareIsSentWithoutThePickerAndAGoneSessionIsNotPosted`)
+failed in most runs since 10-11 on both trees, with "no result within
+40/45 s". In those runs the share had been sent: the app logged "sent"
+before `lastResult` began. The share went by itself, at sign-in or at
+launch, and under eight shards it landed and its sheet closed before the
+helper read its baseline from `share-last-result`, which by then held the
+result. Callers whose send is not a tap now name the labels that came
+before (`after:`). That was a test bug, not an app bug. F27's
+"38/39, the same test in both trees" was this failure.
