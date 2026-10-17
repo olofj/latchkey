@@ -180,7 +180,7 @@ final class ShareTests: XCTestCase {
         XCTAssertGreaterThan(counter(refused, "share_denials"), counter(before, "share_denials"),
                              "Send's request was refused as signed out")
         try await signIn(app)
-        let awaited9 = try await lastResult(app, timeout: 45)
+        let awaited9 = try await lastResult(app, timeout: 45, after: ["none", "failed:signed-out"])
         XCTAssertEqual(awaited9, "sent:obsidian", "sent without another tap")
         let after = try await gatewayState()
         XCTAssertEqual(counter(after, "share_posts"), 1)
@@ -385,7 +385,7 @@ final class ShareTests: XCTestCase {
     /// re-list: the fake records a violation and answers 404.
     func testAnAddressedShareIsSentWithoutThePickerAndAGoneSessionIsNotPosted() async throws {
         var app = try await launchSignedIn(seed: "pdf:1024:dest=obsidian")
-        let awaited = try await lastResult(app)
+        let awaited = try await lastResult(app, after: ["none"])
         XCTAssertEqual(awaited, "sent:obsidian")
         XCTAssertFalse(element(app, "share-picker").exists, "no picker: the choice was made in the Shortcut")
         XCTAssertFalse(element(app, "share-session-obsidian").exists, "nothing listed to pick")
@@ -429,7 +429,7 @@ final class ShareTests: XCTestCase {
         app.terminate()
         // Signed in from the last launch: the cookie is in the kept web data.
         app = launch(seed: "pdf:1024:dest=notes", reset: false, intent: true)
-        let awaited = try await lastResult(app, timeout: 60)
+        let awaited = try await lastResult(app, timeout: 60, after: ["none"])
         XCTAssertEqual(awaited, "sent:notes")
         XCTAssertFalse(element(app, "share-picker").exists, "no picker")
         XCTAssertFalse(element(app, "share-delivery").exists, "no sheet at all: the run was in-process")
@@ -468,7 +468,7 @@ final class ShareTests: XCTestCase {
         let beforeSignIn = try await gatewayState()
         XCTAssertEqual(counter(beforeSignIn, "share_posts"), 0, "nothing posted before sign-in")
         try await signIn(app)
-        let awaited = try await lastResult(app, timeout: 45)
+        let awaited = try await lastResult(app, timeout: 45, after: ["none", "failed:signed-out"])
         XCTAssertEqual(awaited, "sent:obsidian", "sent without a pick or a tap")
         XCTAssertFalse(element(app, "share-picker").exists, "no picker")
         let state = try await gatewayState()
@@ -597,14 +597,27 @@ final class ShareTests: XCTestCase {
     }
 
     /// The outcome of the share just sent: the sheet's result while it is up,
-    /// else the counted instrument once the sheet has gone.
-    private func lastResult(_ app: XCUIApplication, timeout: Double = 40) async throws -> String {
+    /// else the instrument once the sheet has gone.
+    ///
+    /// The instrument holds the last outcome's label, not a count, so a new
+    /// result is told from the one before. By default the one before is what
+    /// it shows on entry. A caller whose send went by itself, at sign-in or
+    /// at launch, passes the labels that came before instead (`after`): under
+    /// eight shards the send landed, and its sheet closed, before the helper
+    /// read its baseline, which was then the result itself (2026-10-16).
+    private func lastResult(_ app: XCUIApplication, timeout: Double = 40,
+                            after earlier: Set<String>? = nil) async throws -> String {
         let deadline = Date().addingTimeInterval(timeout)
-        let before = (try? element(app, "share-last-result").snapshot())?.label ?? "none"
+        let before = earlier ?? [(try? element(app, "share-last-result").snapshot())?.label ?? "none"]
         while Date() < deadline {
-            if let r = try? element(app, "share-result").snapshot(), !r.label.isEmpty { return r.label }
+            // The sheet's result is this send's, the same label as the last
+            // one's or not -- unless the caller named it as an earlier one.
+            if let r = try? element(app, "share-result").snapshot(), !r.label.isEmpty,
+               !(earlier?.contains(r.label) ?? false) {
+                return r.label
+            }
             if !element(app, "share-picker").exists, let last = try? element(app, "share-last-result").snapshot(),
-               last.label != "none", last.label != before {
+               last.label != "none", !before.contains(last.label) {
                 return last.label
             }
             try await Task.sleep(for: .milliseconds(200))
