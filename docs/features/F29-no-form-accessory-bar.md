@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | spec 2026-12-05; built in code, L1 run owed (§9) |
+| **Status** | spec 2026-12-05; built, its L1 test passes and is shown to fail (2026-12-06); full L1 run and device checks owed (§9.3) |
 | **Requested** | 2026-12-05, by Olof, on the iPhone Duo: the keyboard "is oversized and takes a lot of screen estate" (third screenshot). Asked: remove WebKit's ‹ › ✓ bar above the keyboard in the dashboard. |
 | **Touches** | App/Browser (the web view's class), L1 |
 | **Testers** | No ‹ › ✓ bar above the keyboard when typing in the dashboard |
@@ -239,3 +239,45 @@ the real bundle, before and after F29. Then compare `scrollView.contentOffset`
 and the web view's frame with the page's `innerHeight` and `scrollY` at that
 moment. Device check 5 (§6) asks whether the owner still sees it once the
 bar is gone.
+
+### 9.3 First simulator runs, 2026-12-06
+
+After `sudo xcodebuild -runFirstLaunch`, on pool slot 1 (iPhone 17, iOS 27.0):
+
+- **The public-API override removes the bar.** No fallback needed.
+  `testFocusingAFieldShowsNoFormBar` passes (1 test, 0 failures, 36.3 s):
+
+  | run | web view frame | keys top | gap | bar buttons |
+  |---|---|---|---|---|
+  | page, control (`-UITestKeepFormBar`) | 0, 106, 402×372 | 590 | 112 pt | Previous (21, 493), Next (75, 493), Done (341, 493), each 40×38 |
+  | page | 0, 106, 402×440 | 590 | 44 pt | none |
+  | shell | 0, 62, 402×484 | 590 | 44 pt | none |
+
+  The bar costs 68 pt on the iPhone 17. What remains (44 pt) is the
+  prediction row. The tap outside the field put the keyboard away in all
+  three runs (§4.2 holds).
+- **The instrument was fixed first.** The first run failed at the bar-button
+  scan, not on the bar: walking `app.buttons.allElementsBoundByIndex` reaches
+  the keyboard's keys, which XCUITest types as Button in the query and Key in
+  the snapshot ("No matches found for Element at index 15"). The scan now
+  queries only the bar's labels (`label IN formBarLabels`).
+- **Fail demo.** With the override changed to `super.inputAccessoryView`, the
+  real half fails:
+  `OfflineHarnessTests.swift:1629: XCTAssertTrue failed - page: no form bar
+  above the keyboard: FORM-BAR page: webViewFrame=(0.0, 106.0, 402.0, 372.0)
+  keysTop=590.0 gap=112.0 barButtons=["Previous …", "Next …", "Done …"]`.
+  Restored afterwards.
+- **`make test-policy`**: every group passes except the loopback stall
+  timing check, as in §9.1 (1 of 21, `within the bound + 100 ms`, 0.444 s on
+  an idle host). That group stops make, so the nine groups after it were run
+  by hand: all pass. One of them was broken by F29:
+  `test-browser-view-model.sh` compiles `BrowserViewModel.swift` from a file
+  list that lacked `DashboardWebView.swift`. It now has the file (40/40).
+- `scripts/l1-durations.txt` has the new test (36.3 s, from the single run).
+- **Not run: L1 in full, and §9.2's gap measurement.** The iOS 27.0 runtime
+  dropped out of CoreSimulator between the single runs and the full suite.
+  `simctl list runtimes` is empty and every device, the pool's included,
+  reads "runtime profile not found". `simctl runtime list` still says the
+  image is Ready, with two cryptex mounts of the same runtime. Restarting
+  CoreSimulatorService didn't bring it back. Owed once it is back:
+  `scripts/test-offline.sh --build`, and §9.2's session-suite screenshot.
