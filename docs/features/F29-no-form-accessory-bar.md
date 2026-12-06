@@ -180,6 +180,9 @@ Nothing persisted.
 
 ## 8. Open questions and owner actions
 
+- **Unblock the simulators:** `sudo xcodebuild -runFirstLaunch` (or open
+  Xcode 27.2 once and let it install its components). Until then no
+  simulator suite runs on this host (§9.1).
 - Device checks §6.
 - §9.2's strip. If it's still there after this change, it belongs upstream or
   to F13.
@@ -187,6 +190,27 @@ Nothing persisted.
 ## 9. Log
 
 ### 9.1 Building, 2026-12-05
+
+- `DashboardWebView` and the `-UITestKeepFormBar` control as in §4.1.
+  `testFocusingAFieldShowsNoFormBar` as in §6. `build-for-testing`
+  (Testing configuration) succeeds.
+- `make test-policy`: every group passes except two timing checks in the
+  loopback stall tests (`within the bound + 100 ms`, 0.418 s and 0.436 s
+  against 0.4 s, twice). Those tests compile only
+  `App/Network/LoopbackHealth.swift` and their own script, which this change
+  doesn't touch. Pre-existing, or host load.
+- **No simulator run yet.** Xcode 27.2 (installed 2026-10-29) needs
+  CoreSimulator 1174.21, but the host still has 1171.7 (2026-09-20).
+  `xcodebuild` reports "CoreSimulator is out of date… Simulator device
+  support disabled", `simctl` hangs, and `xcodebuild -checkFirstLaunchStatus`
+  exits 69. Every simulator suite is blocked until
+  `sudo xcodebuild -runFirstLaunch` (owner action, §8).
+- Owed once simulators work: (1) `testFocusingAFieldShowsNoFormBar` on one
+  slot, with the measured gap and bar labels recorded here. If the control
+  half finds no buttons, correct `formBarLabels` from its screenshot.
+  (2) The fail demo: the override changed to `super.inputAccessoryView`, and
+  the real half must fail. (3) L1 in full. (4) `scripts/l1-durations.txt`
+  refreshed with the new test.
 
 ### 9.2 The strip under the composer
 

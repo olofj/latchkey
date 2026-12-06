@@ -1561,6 +1561,89 @@ final class OfflineHarnessTests: XCTestCase {
         check("scrolled down", false)
     }
 
+    /// F29: focusing a field in the page brings up the keyboard and nothing
+    /// of WebKit's above it: no form bar (‹ › ✓), which cost ~45 pt on the
+    /// owner's iPhone Duo and whose only working control was ✓.
+    ///
+    /// The control run first (`-UITestKeepFormBar`, the bar as WebKit draws
+    /// it): its buttons are found between the page and the keys, so the
+    /// instrument is not blind. Then the fake page and the shell probe (the
+    /// KiroCrew shape) without it: none of the bar's buttons, and the
+    /// page-to-keys gap at least 30 pt smaller than the control's. Each run
+    /// then taps the page outside the field and the keyboard goes away: with
+    /// ✓ gone and KiroCrew never blurring its composer on a phone (F29 §1.1),
+    /// that tap is how it goes away. Shown to fail with DashboardWebView's
+    /// override reverted (F29 §9).
+    func testFocusingAFieldShowsNoFormBar() async throws {
+        addTeardownBlock { try? await Self.post("\(Self.dashboardControl)/__mode?root=page") }
+        var controlGap: Double?
+        for (root, keepBar) in [("page", true), ("page", false), ("shell", false)] {
+            let name = "\(root)\(keepBar ? " (control: bar kept)" : "")"
+            try await Self.post("\(Self.dashboardControl)/__mode?root=\(root)")
+            let app = launch(gateway: Self.gateway, suffix: Self.tailnetSuffix, peers: ["dash"],
+                             extra: keepBar ? ["-UITestReportSafeArea", "-UITestKeepFormBar"]
+                                            : ["-UITestReportSafeArea"])
+            let web = app.webViews.firstMatch
+            XCTAssertTrue(web.appears(within: 30), "\(name): the web view is on screen")
+            let field = web.textFields["Message"]
+            XCTAssertTrue(field.appears(within: 30), "\(name): the page has a text field")
+            // Rendered before tapping, as typeInThePage: a field in the tree
+            // before WebKit can hit-test it takes a tap and focuses nothing.
+            if root == "shell" {
+                _ = try await waitForInsets("shell", timeout: 30) { $0["rendered"] as? Bool == true }
+            } else {
+                _ = try await waitForReport(host: "dash.\(Self.tailnetSuffix)", timeout: 30) {
+                    $0["rendered"] as? Bool == true
+                }
+            }
+            field.tapWhenSettled(in: app)
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.appears(within: 10), "\(name): tapping the field brings up the keyboard")
+            try await settle(app, web: web, landscape: false)
+            try await Task.sleep(for: .seconds(1))
+
+            // XCUITest's keyboard is the keys alone; the prediction row and
+            // WebKit's bar sit between them and the page's bottom edge.
+            let webFrame = web.frame, keysTop = Double(keyboard.frame.minY)
+            let gap = keysTop - Double(webFrame.maxY)
+            let barButtons = app.buttons.allElementsBoundByIndex.filter { b in
+                let f = b.frame
+                return Self.formBarLabels.contains(b.label) && b.isHittable
+                    && Double(f.midY) > Double(webFrame.maxY) - 2 && Double(f.midY) < keysTop
+            }.map { "\($0.label) \($0.frame)" }
+            let line = "FORM-BAR \(name): webViewFrame=\(webFrame) keysTop=\(keysTop) gap=\(gap)"
+                + " barButtons=\(barButtons)"
+            print(line)
+            add(XCTAttachment(string: line))
+            add(XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+
+            if keepBar {
+                XCTAssertFalse(barButtons.isEmpty,
+                               "control: with the bar kept, its buttons are seen above the keys (else the check is blind): \(line)")
+                controlGap = gap
+            } else {
+                XCTAssertTrue(barButtons.isEmpty, "\(name): no form bar above the keyboard: \(line)")
+                if let controlGap {
+                    XCTAssertLessThan(gap, controlGap - 30,
+                                      "\(name): the page reaches \(controlGap - gap) pt closer to the keys than with the bar"
+                                      + " (control gap \(controlGap)): \(line)")
+                }
+            }
+
+            // Away from the field: the fake's heading, the shell's third row.
+            let outside = root == "shell" ? web.staticTexts["Row 3"] : web.staticTexts["FAKE DASHBOARD"]
+            XCTAssertTrue(outside.appears(within: 5) && outside.isHittable, "\(name): page text outside the field is on screen")
+            outside.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(keyboard.disappears(within: 5),
+                          "\(name): a tap on the page outside the field puts the keyboard away")
+            app.terminate()
+        }
+    }
+
+    /// The form bar's buttons as XCUITest names them: WebKit's previous and
+    /// next chevrons and the done check.
+    static let formBarLabels: Set<String> = ["Previous", "Next", "Done", "Previous Field", "Next Field"]
+
     /// testTypingInThePageKeepsItOnScreen's steps: taps the page's text field
     /// and returns the check to run with the keyboard up, taking the step's
     /// name and whether the bar is shown then. `root` is the page on screen,

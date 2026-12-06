@@ -389,7 +389,12 @@ final class BrowserViewModel: NSObject, ObservableObject {
         session?.install(into: configuration.userContentController, host: self)
         configureWebView?(configuration)
 
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = DashboardWebView(frame: .zero, configuration: configuration)
+        if TestHooks.flag("-UITestKeepFormBar") {
+            // F29's control: WebKit's form bar above the keyboard, as before.
+            view.keepsFormBar = true
+            logger.log("form-bar: kept (-UITestKeepFormBar)")
+        }
 #if canImport(UIKit)
         // Match Safari's subtle feathering as content scrolls beneath the
         // status indicators. This is iOS 26's public scroll-edge effect, not a
