@@ -32,6 +32,8 @@ final class SettingsViewModel: ObservableObject {
     /// F5 §7: the gateways this workspace has been switched to, most recent
     /// first, the current one among them.
     @Published private(set) var knownGateways: [String] = []
+    /// F30: the gateway a cold launch opens.
+    @Published private(set) var defaultGateway: String?
 
     /// The live split-tunnel rule set: which hosts go through the tsnet SOCKS
     /// proxy vs. load DIRECT. Surfaced in Settings because the device that
@@ -99,6 +101,7 @@ final class SettingsViewModel: ObservableObject {
         self.homePage = workspace.homePage.url
         self.allowWidgetCDNs = workspace.definition.widgetCDNsAllowed
         self.knownGateways = workspace.definition.knownGatewayOrigins
+        self.defaultGateway = workspace.definition.defaultGatewayOrigin
         observeWorkspace()
     }
 
@@ -117,6 +120,9 @@ final class SettingsViewModel: ObservableObject {
                 }
                 if self.knownGateways != def.knownGatewayOrigins {
                     self.knownGateways = def.knownGatewayOrigins
+                }
+                if self.defaultGateway != def.defaultGatewayOrigin {
+                    self.defaultGateway = def.defaultGatewayOrigin
                 }
             }
             .store(in: &observers)
@@ -174,9 +180,29 @@ final class SettingsViewModel: ObservableObject {
         commitGateway()
     }
 
-    /// F5 §7: takes a gateway off the switcher's list.
+    /// F5 §7, F30: takes a gateway off the list; the one in use is left first.
     func forgetGateway(_ origin: String) {
         workspace.forgetGateway(origin)
+    }
+
+    /// F30: where the page goes if `origin` is forgotten now.
+    func gatewayAfterForgetting(_ origin: String) -> String {
+        workspace.definition.gatewayAfterForgetting(origin, current: workspace.homePage.url)
+    }
+
+    /// F30: the gateway a cold launch opens.
+    func makeDefaultGateway(_ origin: String) {
+        workspace.makeDefaultGateway(origin)
+    }
+
+    /// F30: one place up (-1) or down (+1).
+    func moveGateway(_ origin: String, by offset: Int) {
+        workspace.moveGateway(origin, by: offset)
+    }
+
+    /// F30: Edit mode's drag.
+    func moveGateways(from source: IndexSet, to destination: Int) {
+        workspace.moveGateways(from: Array(source), to: destination)
     }
 
     /// Reopens the page under the list compiled for the new setting.

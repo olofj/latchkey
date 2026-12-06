@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | spec 2026-12-06 |
+| **Status** | **built in code** 2026-12-06: store, launch, chip menu, Settings Edit; host tests pass and were each shown to fail. **L1 tests written and compiled, not yet run**: no simulator runtime is usable from the agent's host context (§9) |
 | **Requested** | 2026-12-06, by Olof: "I'd like to be able to edit the list of connections/chips at the top of the screen (the one we own) by the way. When I added the last server (bh-vm), it seems to have taken over the default role from chonk and was the one that loaded on most launches, even when I still preferred to keep chonk the default." |
 | **Revision** | none. Amends F22 §2 ("sorted by name and never reordered": now the owner's order, still never reordered by a switch) and F5 §7 (the remembered list is no longer most-recent-first). Closes issue [#14](https://github.com/olofj/latchkey/issues/14) |
 | **Touches** | `App/Workspace/WorkspaceStore.swift`, `App/Workspace/Workspace.swift`, `App/Workspace/WorkspaceManager.swift`, new `App/Browser/GatewayMenu.swift`, `App/Browser/GatewayRow.swift`, `App/Browser/GatewayChipState.swift`, `App/Browser/DashboardRootView.swift`, `App/Settings/GatewaySwitcher.swift`, `App/Settings/SettingsView.swift`, `App/Settings/SettingsViewModel.swift`; host tests `scripts/test-workspace-store.swift`, `scripts/test-gateway-row.swift`; L1 `UITests/OfflineHarnessTests.swift`; `UITests/DiscoveryTests.swift` (one assertion inverted) |
@@ -306,4 +306,59 @@ Each host row was shown to fail by breaking the function it pins (§9).
 
 ## 9. Log
 
-2026-12-06: spec.
+2026-12-06: spec (`824316e81`), then built the same day.
+
+**Built as specced**, with these details settled while building:
+
+- The row's host is a small `GatewayRowHost` view observing the workspace:
+  `DashboardContent` does not watch `Workspace.definition`, so a reorder or
+  a new default would not have redrawn the chips.
+- Test hooks: `-UITestHomePage X` now also makes X the default (the test's
+  page is what the launch opens, as before F30); `-UITestResetHomePage`
+  clears the list and the default (the picker, as before);
+  `-UITestKnownGateways` clears both and lets them migrate, as an upgrade
+  does. The L1 launch helper gained `pinHomePage:` so a relaunch can open
+  what a real launch would.
+- Past the cap, the entry dropped is the last that is neither the default
+  nor the new one.
+
+**Host tests** (`make test-policy`): workspace store 43 documents plus the
+F30 section, all passing; gateway row 45/45. Each was shown to fail by a
+mutation of the code it pins, run and reverted:
+
+| Mutation | Rows that failed |
+|---|---|
+| `launchGateway` returns `homePageURL` (the old behaviour) | 3, incl. "a launch opens chonk, not bh-vm" |
+| `rememberGateway` moves a gateway to the front (F5's recency) | 19 |
+| `forgetGateway` leaves a stale default | 3 |
+| Edit's `moveGateways` inserts at the raw destination | 1 |
+| migration keeps recency instead of name order | 2 |
+| migration's default is the first chip, not the one in use | 1 |
+| `gatewayAfterForgetting` ignores the default | 1 |
+| the cap may drop the default | 1 |
+| `GatewayChipState.order` sorts by name | 3 |
+
+Three of these first survived: the test inputs were already in name order,
+the default coincided with the first chip, and no drag landed mid-list.
+The rows were tightened until each mutant was caught.
+
+`make test-policy` as a whole: every F30 row passes; F16's
+`test-loopback-stalls.sh` failed its 100 ms timing slack twice (0.40–0.44
+s) on a host at load 5–8 while another worker ran. It compiles only
+`App/Network/LoopbackHealth.swift`, which F30 does not touch.
+
+**L1 and Discovery: compiled, not run.** `xcodebuild build-for-testing`
+(Testing configuration) succeeds with the three new L1 tests and the
+amended Discovery test. No simulator could boot: CoreSimulator is now
+1174.21 (F29's blocker is gone), but from this agent's process context it
+logs "Unable to discover any Simulator runtimes": the iOS 27.0 runtime
+image is mounted and Ready, yet its cryptex mount answers "Permission
+denied", and every device reads "runtime profile not found". Owed, on a
+host where `xcrun simctl list runtimes` lists iOS:
+
+1. `scripts/test-offline.sh --build`, all of L1, quoting the count; then
+   the three F30 tests' fail-demos: with `launchGateway` returning
+   `homePageURL` (test 1), `Workspace.forgetGateway` not switching away
+   (tests 2–3), and on the tree before F30 (no menu, test 1–2).
+2. `scripts/test-discovery.sh`: the amended switcher test.
+3. Refresh `scripts/l1-durations.txt` for the three new tests.

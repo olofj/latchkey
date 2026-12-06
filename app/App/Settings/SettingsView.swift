@@ -197,7 +197,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("hostname-rename-warning")
                 }
 
-                Section(header: Text("Gateway")) {
+                Section {
                     // F5 §7: the current gateway, the others this workspace
                     // has used, and any a sweep finds; one tap switches.
                     GatewaySwitcherRows(viewModel: viewModel,
@@ -234,6 +234,17 @@ struct SettingsView: View {
                     Text("Applied when you press Return or close Settings.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                } header: {
+                    HStack {
+                        Text("Gateway")
+                        Spacer()
+                        // F30: drag to reorder the chips, the minus to forget.
+                        if viewModel.knownGateways.count > 0 {
+                            EditButton()
+                                .font(.caption)
+                                .accessibilityIdentifier("gateway-edit")
+                        }
+                    }
                 }
 
                 // R32. Two ways out, named for what they end: the dashboard

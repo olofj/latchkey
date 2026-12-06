@@ -727,7 +727,9 @@ final class DiscoveryTests: XCTestCase {
     /// Two known gateways, dash (the fake dashboard, current) and gw: Settings
     /// names the current one, labels gw from a sweep within R39's first-result
     /// budget, and one tap loads it -- proved by gw's own request log. A
-    /// relaunch keeps the list, now with dash as the other gateway.
+    /// relaunch keeps the list and opens dash again: dash is the default
+    /// (F30), and a switch does not change it. Before F30 the relaunch opened
+    /// gw, the gateway last in use, which was the bug.
     func testTheSwitcherListsTheCurrentGatewayAndSwitchesToAnother() async throws {
         try await resetHarness()
         let app = launch(extra: ["-UITestHomePage", "https://dash.tail-scale.ts.net",
@@ -750,20 +752,19 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(requests.contains("GET /"), "gw's own log has the page load: \(requests.prefix(6))")
         app.terminate()
 
+        try await resetFakes()
         let again = XCUIApplication()
         again.launchArguments = ["-TestControlURL", Self.controlURL]   // the same workspace
         again.launch()
         defer { again.terminate() }
-        let sheet = element(again, "token-sheet")
-        XCTAssertTrue(sheet.appears(within: 60), "the relaunch opens gw")
-        // The sheet is in the tree from the first frame of its slide, when a
-        // tap on Close reaches nothing and the sheet stays over the gear.
-        element(again, "token-sheet-close").tapWhenSettled(in: again)
-        XCTAssertTrue(sheet.disappears(within: 10), "Close closes the token sheet")
+        try await waitForDashPage()
+        let gwRequests = try await gatewayState()["requests"] as? [String] ?? []
+        XCTAssertFalse(gwRequests.contains("GET /"), "the relaunch opens dash, the default, not gw: \(gwRequests.prefix(6))")
         try openSettings(again)
-        XCTAssertEqual(element(again, "gateway-current").value as? String, Self.gatewayHost, "gw is current after a relaunch")
-        XCTAssertTrue(element(again, "gateway-switch-dash.tail-scale.ts.net").appears(within: 5),
-                      "and dash is remembered")
+        XCTAssertEqual(element(again, "gateway-current").value as? String, "dash.tail-scale.ts.net",
+                       "dash is current after a relaunch")
+        XCTAssertTrue(element(again, "gateway-switch-\(Self.gatewayHost)").appears(within: 5),
+                      "and gw is remembered")
     }
 
     /// F1 §4.2: the saved gateway on a port discovery does not probe by

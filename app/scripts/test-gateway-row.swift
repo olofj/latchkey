@@ -55,9 +55,10 @@ let a = "https://a.ts.net", b = "https://b.ts.net", c = "https://c.ts.net:8443"
 expect(S.order(current: a, known: [a]) == [a], "one gateway: a row of one, for its +")
 expect(S.order(current: a, known: []) == [a], "nothing known: the one in use")
 expect(S.order(current: "", known: [a, b]) == [], "no gateway in use: no row")
-expect(S.order(current: b, known: [a, b, c]) == [a, b, c], "by name, the one in use in its place")
-expect(S.order(current: a, known: [c, b, a]) == [a, b, c], "a switch reorders nothing: recency is ignored")
-expect(S.order(current: a, known: [b, b, c]) == [a, b, c], "each once")
+expect(S.order(current: b, known: [a, b, c]) == [a, b, c], "the one in use in its place")
+expect(S.order(current: a, known: [c, b, a]) == [c, b, a], "the owner's order, not by name (F30)")
+expect(S.order(current: c, known: [c, a, b]) == [c, a, b], "a switch reorders nothing")
+expect(S.order(current: a, known: [b, b, c, a]) == [b, c, a], "each once")
 expect(S.order(current: c, known: [a]) == [a, c], "in use even if not remembered")
 
 print("\n\(checks - failures)/\(checks) checks passed")

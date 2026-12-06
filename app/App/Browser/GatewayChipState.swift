@@ -72,14 +72,15 @@ nonisolated struct GatewayChipState: Equatable, Sendable {
         return label
     }
 
-    /// The row's chips, in order: every gateway, the one in use among them,
-    /// sorted by name, each once. Never by recency: a switch must not move
-    /// any chip (issue #7). One gateway is still a row: its + is the way to
-    /// a second (F22 §8 item 9). Empty only with no gateway in use.
+    /// The row's chips, in order: the owner's (F30), as the store keeps it,
+    /// each once, the one in use at the end if it is somehow not remembered.
+    /// A switch moves no chip (issue #7): the store never reorders on one.
+    /// One gateway is still a row: its + is the way to a second (F22 §8
+    /// item 9). Empty only with no gateway in use.
     static func order(current: String, known: [String]) -> [String] {
-        var seen: Set<String> = [current]
-        let others = known.filter { seen.insert($0).inserted }
         guard !current.isEmpty else { return [] }
-        return ([current] + others).sorted { shown($0) < shown($1) }
+        var seen = Set<String>()
+        let ordered = known.filter { seen.insert($0).inserted }
+        return seen.contains(current) ? ordered : ordered + [current]
     }
 }

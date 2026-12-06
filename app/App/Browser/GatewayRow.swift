@@ -20,9 +20,16 @@
 import SwiftUI
 
 struct GatewayRow: View {
-    /// In order, by name (`GatewayChipState.order`); never empty.
+    /// In the owner's order (`GatewayChipState.order`); never empty.
     let origins: [String]
     let current: String
+    /// F30: the gateway a cold launch opens, for the menu's check.
+    let defaultOrigin: String?
+    /// F30: each chip's long-press menu.
+    let actions: GatewayListActions
+    /// F30: where the page goes if `origin` is forgotten (the dialog says so).
+    let nextAfterForgetting: (String) -> String
+    let onForget: (String) -> Void
     /// The page in use: its load is the in-use chip's light.
     @ObservedObject var page: BrowserViewModel
     /// The node: whether it has a rule set yet, and which hosts it carries.
@@ -33,9 +40,20 @@ struct GatewayRow: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                ForEach(origins, id: \.self) { origin in
+                ForEach(Array(origins.enumerated()), id: \.element) { index, origin in
                     GatewayChip(origin: origin, inUse: origin == current, state: state(origin)) {
                         onSwitch(origin)
+                    }
+                    // Outside the chip's `.disabled`: the chip in use is a
+                    // disabled button and still has its menu (F30 §4.4).
+                    .contextMenu {
+                        GatewayMenuItems(origin: origin, isDefault: origin == defaultOrigin,
+                                         canMoveEarlier: index > 0, canMoveLater: index < origins.count - 1,
+                                         earlierWord: "Left", laterWord: "Right",
+                                         actions: GatewayListActions(
+                                            makeDefault: actions.makeDefault, move: actions.move,
+                                            requestForget: { pendingForget = $0 },
+                                            editList: actions.editList))
                     }
                 }
             }
@@ -63,7 +81,12 @@ struct GatewayRow: View {
             }
         }
         .onDisappear { health.stop() }
+        .gatewayForgetConfirmation(pending: $pendingForget, current: current,
+                                   next: nextAfterForgetting, onForget: onForget)
     }
+
+    /// The gateway whose Forget… was chosen, while the dialog asks.
+    @State private var pendingForget: String?
 
     private var others: [String] { origins.filter { $0 != current } }
 

@@ -1606,9 +1606,13 @@ final class OfflineHarnessTests: XCTestCase {
             // WebKit's bar sit between them and the page's bottom edge.
             let webFrame = web.frame, keysTop = Double(keyboard.frame.minY)
             let gap = keysTop - Double(webFrame.maxY)
-            let barButtons = app.buttons.allElementsBoundByIndex.filter { b in
+            // Matched by label first: walking every button reaches the
+            // keyboard's keys, which XCUITest types as Button in the query
+            // and Key in the snapshot, and the index lookup then fails.
+            let barButtons = app.buttons.matching(NSPredicate(format: "label IN %@", Array(Self.formBarLabels)))
+                .allElementsBoundByIndex.filter { b in
                 let f = b.frame
-                return Self.formBarLabels.contains(b.label) && b.isHittable
+                return b.isHittable
                     && Double(f.midY) > Double(webFrame.maxY) - 2 && Double(f.midY) < keysTop
             }.map { "\($0.label) \($0.frame)" }
             let line = "FORM-BAR \(name): webViewFrame=\(webFrame) keysTop=\(keysTop) gap=\(gap)"
@@ -1810,6 +1814,169 @@ final class OfflineHarnessTests: XCTestCase {
         }
         XCTFail("no settled inset report from the \(probe) probe within \(Int(timeout))s; last: \(last)")
         return last
+    }
+
+    // MARK: - F30: edit the gateway chips; the default opens on launch
+
+    static let gwOrigin = "https://gw.tail-scale.ts.net"
+    static let dashChip = "gateway-chip-dash.tail-scale.ts.net"
+    static let gwChip = "gateway-chip-gw.tail-scale.ts.net"
+
+    /// Two known gateways, dash (served, in use) and gw (mapped by the stub
+    /// proxy; nothing need serve it: the CONNECT is the evidence).
+    private func launchTwoGateways(reset: Bool = true) -> XCUIApplication {
+        launch(gateway: Self.gateway, suffix: Self.tailnetSuffix, peers: ["dash", "gw"],
+               reset: reset, pinHomePage: reset,
+               extra: reset ? ["-UITestKnownGateways", "\(Self.gateway),\(Self.gwOrigin)"] : [])
+    }
+
+    /// Summons F15's bar (a scroll up) until `id` is hittable.
+    private func summonBar(_ app: XCUIApplication, until id: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let target = element(app, id)
+        XCTAssertTrue(target.appears(within: 30), "\(id) is in the bar", file: file, line: line)
+        let web = app.webViews.firstMatch
+        for _ in 0..<3 where !target.isHittable {
+            if web.exists { drag(web, dy: 240) } else { app.swipeDown() }
+        }
+        XCTAssertTrue(target.isHittable, "\(id) is reachable", file: file, line: line)
+    }
+
+    /// A long-press on `chip`, then its menu item `id` (F30 §4.3).
+    private func chooseFromChipMenu(_ app: XCUIApplication, chip: String, item id: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        summonBar(app, until: chip, file: file, line: line)
+        element(app, chip).press(forDuration: 1.2)
+        let item = app.buttons[id].firstMatch
+        XCTAssertTrue(item.appears(within: 5), "the chip's menu has \(id)", file: file, line: line)
+        XCTAssertTrue(item.isEnabled, "\(id) is enabled", file: file, line: line)
+        item.tap()
+        XCTAssertTrue(item.disappears(within: 5), "the menu closes", file: file, line: line)
+    }
+
+    /// Polls an element's accessibility value every 100 ms.
+    private func waitForValue(_ element: XCUIElement, _ want: String, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !(element.exists && element.value as? String == want) {
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return true
+    }
+
+    /// Polls the proxy journal until `host:443` has been dialled.
+    private func waitForConnect(_ host: String, timeout: TimeInterval) async throws -> [Connect] {
+        let deadline = Date().addingTimeInterval(timeout)
+        var connects: [Connect] = []
+        while Date() < deadline {
+            connects = try await journalConnects()
+            if connects.contains(where: { $0.host == host && $0.port == 443 }) { return connects }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        return connects
+    }
+
+    /// F30 §2: Open on Launch from a chip's menu, then a relaunch with dash
+    /// still the gateway last in use. Before F30 the relaunch opened the
+    /// last in use (`homePageURL`): the bug. The proxy journal says what the
+    /// launch dialled; the bar is not summoned before that, so no health
+    /// probe can dial dash. Shown to fail by `launchGateway` returning
+    /// `homePageURL`: the relaunch dials dash, not gw.
+    func testTheChipMenuMakesTheDefaultThatALaunchOpens() async throws {
+        let app = launchTwoGateways()
+        _ = try await waitForReport(host: "dash.tail-scale.ts.net", timeout: 40) { _ in true }
+        XCTAssertEqual(element(app, Self.dashChip).label, "dash.tail-scale.ts.net, in use")
+        chooseFromChipMenu(app, chip: Self.gwChip, item: "gateway-menu-default")
+        XCTAssertEqual(element(app, Self.dashChip).label, "dash.tail-scale.ts.net, in use",
+                       "Open on Launch does not switch")
+        // The menu now shows gw as the default.
+        element(app, Self.gwChip).press(forDuration: 1.2)
+        let check = app.buttons["gateway-menu-default"].firstMatch
+        XCTAssertTrue(check.appears(within: 5) && check.label.hasPrefix("Opens on Launch") && !check.isEnabled,
+                      "gw's menu says it opens on launch: \(check.label)")
+        app.tap()   // dismiss
+        app.terminate()
+
+        _ = try await Self.post("\(Self.proxyControl)/reset")
+        _ = try await Self.post("\(Self.dashboardControl)/__reset")
+        let again = launchTwoGateways(reset: false)
+        defer { again.terminate() }
+        let connects = try await waitForConnect("gw.tail-scale.ts.net", timeout: 40)
+        let tailnet = connects.filter { $0.host.hasSuffix(Self.tailnetSuffix) }
+        XCTAssertEqual(tailnet.first?.host, "gw.tail-scale.ts.net",
+                       "the launch dials the default, gw, first: \(connects)")
+        XCTAssertFalse(tailnet.contains { $0.host == "dash.tail-scale.ts.net" },
+                       "and never dash, the gateway last in use: \(connects)")
+        summonBar(again, until: Self.gwChip)
+        XCTAssertEqual(element(again, Self.gwChip).label, "gw.tail-scale.ts.net, in use", "gw is in use")
+    }
+
+    /// F30 §2, issue #14: Move Right reorders the row, and Forget on the
+    /// chip in use (the default too) asks, says where it goes, and switches
+    /// there first; the chip leaves the row with no relaunch. Shown to fail
+    /// by `Workspace.forgetGateway` not switching away: dash stays in use
+    /// and gw is never dialled.
+    func testTheChipMenuMovesAndForgetsTheGatewayInUse() async throws {
+        let app = launchTwoGateways()
+        defer { app.terminate() }
+        _ = try await waitForReport(host: "dash.tail-scale.ts.net", timeout: 40) { _ in true }
+        summonBar(app, until: Self.dashChip)
+        XCTAssertLessThan(element(app, Self.dashChip).frame.minX, element(app, Self.gwChip).frame.minX,
+                          "by name to begin with: dash, gw")
+        chooseFromChipMenu(app, chip: Self.dashChip, item: "gateway-menu-later")
+        XCTAssertLessThan(element(app, Self.gwChip).frame.minX, element(app, Self.dashChip).frame.minX,
+                          "Move Right puts dash after gw")
+
+        chooseFromChipMenu(app, chip: Self.dashChip, item: "gateway-menu-forget")
+        let message = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "switched to gw")).firstMatch
+        XCTAssertTrue(message.appears(within: 5), "the dialog says the page goes to gw first")
+        _ = try await Self.post("\(Self.proxyControl)/reset")
+        let confirm = app.buttons["gateway-forget-confirm"].firstMatch
+        XCTAssertTrue(confirm.appears(within: 5))
+        confirm.tap()
+
+        let connects = try await waitForConnect("gw.tail-scale.ts.net", timeout: 30)
+        XCTAssertTrue(connects.contains { $0.host == "gw.tail-scale.ts.net" }, "the page went to gw: \(connects)")
+        XCTAssertTrue(element(app, Self.dashChip).disappears(within: 10), "dash's chip is gone, without a relaunch")
+        summonBar(app, until: Self.gwChip)
+        XCTAssertEqual(element(app, Self.gwChip).label, "gw.tail-scale.ts.net, in use", "gw is in use")
+    }
+
+    /// F30 §2: Settings lists the gateways in the chips' order with the
+    /// default marked, and Edit mode's delete forgets the gateway in use,
+    /// switching away first. Shown to fail by `.onDelete` forgetting without
+    /// the switch: dash stays current.
+    func testSettingsMarksTheDefaultAndEditForgetsTheGatewayInUse() async throws {
+        let app = launchTwoGateways()
+        defer { app.terminate() }
+        _ = try await waitForReport(host: "dash.tail-scale.ts.net", timeout: 40) { _ in true }
+        summonBar(app, until: "settings-button")
+        app.buttons["settings-button"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].appears(within: 10))
+        let current = element(app, "gateway-current")
+        XCTAssertTrue(current.appears(within: 5))
+        XCTAssertEqual(current.value as? String, "dash.tail-scale.ts.net")
+        XCTAssertEqual(current.label, "Current gateway, opens on launch", "dash is in use and the default")
+        let gw = element(app, "gateway-switch-gw.tail-scale.ts.net")
+        XCTAssertTrue(gw.exists && gw.frame.minY > current.frame.minY, "gw is listed after dash, as the chips are")
+
+        _ = try await Self.post("\(Self.proxyControl)/reset")
+        element(app, "gateway-edit").tap()
+        let delete = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Delete' OR label BEGINSWITH 'Remove'"))
+            .firstMatch
+        XCTAssertTrue(delete.appears(within: 5), "Edit shows a delete control")
+        delete.tap()
+        let confirm = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(confirm.appears(within: 5), "and its Delete")
+        confirm.tap()
+
+        let connects = try await waitForConnect("gw.tail-scale.ts.net", timeout: 30)
+        XCTAssertTrue(connects.contains { $0.host == "gw.tail-scale.ts.net" }, "the page went to gw: \(connects)")
+        XCTAssertTrue(waitForValue(element(app, "gateway-current"), "gw.tail-scale.ts.net", timeout: 10),
+                      "gw is current: \(element(app, "gateway-current").value ?? "nil")")
+        XCTAssertFalse(element(app, "gateway-switch-dash.tail-scale.ts.net").exists, "dash is no longer listed")
+        XCTAssertEqual(element(app, "gateway-current").label, "Current gateway, opens on launch",
+                       "and gw took the default")
     }
 
     // MARK: - F11 §6: the first screen says what this is
@@ -2194,12 +2361,14 @@ final class OfflineHarnessTests: XCTestCase {
     /// `state` is the fixture's `BackendState`: `NeedsLogin` holds the app at
     /// the connection gate (F11). `reset: false` keeps the previous launch's
     /// workspace, for a test about what a returning user sees.
+    /// `pinHomePage: false` leaves the gateway to the workspace: what a
+    /// real launch opens (F30's default), not the one the test names.
     private func launch(gateway: String, suffix: String, peers: [String],
-                        state: String = "Running", reset: Bool = true,
+                        state: String = "Running", reset: Bool = true, pinHomePage: Bool = true,
                         extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = (reset ? ["-UITestResetWorkspaces"] : []) + [
-            "-UITestHomePage", gateway,
+        app.launchArguments = (reset ? ["-UITestResetWorkspaces"] : [])
+            + (pinHomePage ? ["-UITestHomePage", gateway] : []) + [
             "-TestStatusFixture", Self.fixture(suffix: suffix, peers: peers, state: state),
             "-TestProxyEndpoint", Self.proxyEndpoint,
             "-TestProxyCredential", Self.proxyCredential,

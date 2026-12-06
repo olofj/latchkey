@@ -376,16 +376,9 @@ private struct DashboardContent: View {
     /// A tap is the picker's own apply path; the rule is checked again
     /// first, as the chip's state may be a moment old.
     private var gatewayRow: AnyView? {
-        let origins = GatewayChipState.order(current: homePage.url,
-                                             known: workspace.definition.knownGatewayOrigins)
-        guard !origins.isEmpty else { return nil }
-        return AnyView(GatewayRow(origins: origins, current: homePage.url, page: tab.viewModel,
-                                  tsnet: model, health: workspace.gatewayHealth,
-                                  onSwitch: { origin in
-            guard origin != homePage.url, let host = URL(string: origin)?.host(),
-                  model.proxyPolicy?.matchingRule(for: host) != nil else { return }
-            workspace.selectGateway(origin)
-        }))
+        guard !homePage.url.isEmpty else { return nil }
+        return AnyView(GatewayRowHost(workspace: workspace, homePage: homePage, model: model,
+                                      tab: tab, onSettings: onSettings))
     }
 
     private var gatewayContent: some View {
@@ -670,5 +663,37 @@ private struct LoginBanner: View {
         .padding(.vertical, 8)
         .background(.thinMaterial)
         .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+/// The row, observing the workspace: F30's edits change only its definition
+/// (order, default), which `DashboardContent` does not watch.
+private struct GatewayRowHost: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var homePage: HomePage
+    @ObservedObject var model: TSNetModel
+    @ObservedObject var tab: BrowserTab
+    let onSettings: () -> Void
+
+    var body: some View {
+        let origins = GatewayChipState.order(current: homePage.url,
+                                             known: workspace.definition.knownGatewayOrigins)
+        if !origins.isEmpty {
+            let workspace = workspace
+            GatewayRow(origins: origins, current: homePage.url,
+                       defaultOrigin: workspace.definition.defaultGatewayOrigin,
+                       actions: GatewayListActions(makeDefault: { workspace.makeDefaultGateway($0) },
+                                                   move: { workspace.moveGateway($0, by: $1) },
+                                                   requestForget: { _ in },
+                                                   editList: onSettings),
+                       nextAfterForgetting: { workspace.definition.gatewayAfterForgetting($0, current: workspace.homePage.url) },
+                       onForget: { workspace.forgetGateway($0) },
+                       page: tab.viewModel, tsnet: model, health: workspace.gatewayHealth,
+                       onSwitch: { origin in
+                guard origin != workspace.homePage.url, let host = URL(string: origin)?.host(),
+                      model.proxyPolicy?.matchingRule(for: host) != nil else { return }
+                workspace.selectGateway(origin)
+            })
+        }
     }
 }

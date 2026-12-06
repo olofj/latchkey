@@ -144,6 +144,11 @@ final class WorkspaceManager: ObservableObject {
             defs = defs.map {
                 var d = $0
                 d.homePageURL = HomePage.defaultURL
+                // F30: no list and no default, or the launch would open the
+                // default instead of the picker these tests expect.
+                d.gateways = []
+                d.knownGateways = nil
+                d.defaultGateway = nil
                 return d
             }
         }
@@ -157,6 +162,13 @@ final class WorkspaceManager: ObservableObject {
             defs = defs.map {
                 var d = $0
                 d.homePageURL = testURL
+                // F30: the test's page is what this launch opens, as before
+                // there was a default.
+                if let origin = WorkspaceDefinition.knownOrigin(testURL) {
+                    d.setDefaultGateway(origin)
+                } else {
+                    d.defaultGateway = nil
+                }
                 return d
             }
         }
@@ -169,8 +181,22 @@ final class WorkspaceManager: ObservableObject {
             defs = defs.map {
                 var d = $0
                 d.knownGateways = list
+                // F30: migrated below exactly as an upgrade is: by name, the
+                // home page the default.
+                d.gateways = nil
+                d.defaultGateway = nil
                 return d
             }
+        }
+
+        // F30 §5: the owner's order and default, from a file written before
+        // them. Written by the persist() below.
+        defs = defs.map {
+            var d = $0
+            if d.migrateGatewayList() {
+                logger.log("Gateways: order \(d.knownGatewayOrigins.count) by name; default \(d.defaultGatewayOrigin ?? "none")")
+            }
+            return d
         }
 
         if activeId == nil { activeId = defs.first?.id }

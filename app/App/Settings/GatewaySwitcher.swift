@@ -83,37 +83,69 @@ struct GatewaySwitcherRows: View {
 
     private var current: String { homePage.url }
     private var others: [String] { viewModel.knownGateways.filter { $0 != current } }
+    /// F30: every remembered gateway in the owner's order, the one in use
+    /// among them (at the end if it is somehow not remembered).
+    private var listed: [String] {
+        GatewayChipState.order(current: current, known: viewModel.knownGateways)
+    }
     private var foundOrigins: Set<String> { Set(discovery.gateways.map(\.origin)) }
     private var foundNew: [GatewayDiscovery.Gateway] {
         discovery.gateways.filter { $0.origin != current && !viewModel.knownGateways.contains($0.origin) }
     }
 
+    /// F30: the gateway whose Forget… was chosen, while the dialog asks.
+    @State private var pendingForget: String?
+
     var body: some View {
         Group {
-            if !current.isEmpty {
-                HStack {
-                    Text(Self.shown(current))
-                        .font(.body.monospaced())
-                    Spacer()
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(.tint)
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Current gateway")
-                .accessibilityValue(Self.shown(current))
-                .accessibilityIdentifier("gateway-current")
-            }
-            ForEach(others, id: \.self) { origin in
-                row(origin, status: status(origin), id: "gateway-switch-\(Self.shown(origin))")
-                    .swipeActions {
-                        Button("Forget", role: .destructive) { viewModel.forgetGateway(origin) }
-                            .accessibilityIdentifier("gateway-forget-\(Self.shown(origin))")
+            ForEach(Array(listed.enumerated()), id: \.element) { index, origin in
+                Group {
+                    if origin == current {
+                        currentRow(origin)
+                    } else {
+                        row(origin, status: status(origin), id: "gateway-switch-\(Self.shown(origin))")
                     }
+                }
+                .contextMenu {
+                    GatewayMenuItems(origin: origin, isDefault: origin == viewModel.defaultGateway,
+                                     canMoveEarlier: index > 0, canMoveLater: index < listed.count - 1,
+                                     earlierWord: "Up", laterWord: "Down",
+                                     actions: GatewayListActions(
+                                        makeDefault: { viewModel.makeDefaultGateway($0) },
+                                        move: { viewModel.moveGateway($0, by: $1) },
+                                        requestForget: { pendingForget = $0 },
+                                        editList: nil))
+                }
+                .swipeActions(edge: .trailing) {
+                    // The one in use asks first: forgetting it switches the
+                    // page. Any other goes at once, as F5's swipe always did.
+                    Button("Forget", role: .destructive) {
+                        if origin == current { pendingForget = origin } else { viewModel.forgetGateway(origin) }
+                    }
+                    .accessibilityIdentifier("gateway-forget-\(Self.shown(origin))")
+                }
+                .swipeActions(edge: .leading) {
+                    if origin != viewModel.defaultGateway {
+                        Button("Open on Launch") { viewModel.makeDefaultGateway(origin) }
+                            .tint(.blue)
+                            .accessibilityIdentifier("gateway-make-default-\(Self.shown(origin))")
+                    }
+                }
+            }
+            // Edit mode: drag to reorder, the minus to forget (F30 §2). Edit,
+            // minus and Delete are already three steps: no dialog after them.
+            .onMove { viewModel.moveGateways(from: $0, to: $1) }
+            .onDelete { offsets in
+                let doomed = offsets.map { listed[$0] }
+                for origin in doomed { viewModel.forgetGateway(origin) }
             }
             ForEach(foundNew) { gateway in
                 row(gateway.origin, status: .answering, id: "gateway-found-\(gateway.displayName)")
             }
         }
+        .gatewayForgetConfirmation(pending: $pendingForget, current: current,
+                                   next: { viewModel.gatewayAfterForgetting($0) },
+                                   onForget: { viewModel.forgetGateway($0) })
         .onAppear(perform: sweepIfUseful)
         .onDisappear {
             if sweeping { discovery.cancel() }
@@ -122,6 +154,39 @@ struct GatewaySwitcherRows: View {
         .onChange(of: pickerShown) { _, shown in
             if shown { sweeping = false } else { sweepIfUseful() }
         }
+    }
+
+    /// "Opens on launch", under the name of the default (F30 §2).
+    private func defaultNote(_ origin: String) -> some View {
+        Group {
+            if origin == viewModel.defaultGateway {
+                Text("Opens on launch")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("gateway-default-note")
+            }
+        }
+    }
+
+    private func launchSuffix(_ origin: String) -> String {
+        origin == viewModel.defaultGateway ? ", opens on launch" : ""
+    }
+
+    private func currentRow(_ origin: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.shown(origin))
+                    .font(.body.monospaced())
+                defaultNote(origin)
+            }
+            Spacer()
+            Image(systemName: "checkmark")
+                .foregroundStyle(.tint)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Current gateway" + launchSuffix(origin))
+        .accessibilityValue(Self.shown(origin))
+        .accessibilityIdentifier("gateway-current")
     }
 
     private func row(_ origin: String, status: GatewaySwitchStatus, id: String) -> some View {
@@ -136,11 +201,12 @@ struct GatewaySwitcherRows: View {
                         .font(.caption)
                         .foregroundStyle(status == .answering ? Color.green : Color.secondary)
                 }
+                defaultNote(origin)
             }
         }
         // On the Button itself: a wrapping accessibility element would lose
         // its not-enabled trait, and a disabled row would read as tappable.
-        .accessibilityLabel(Self.shown(origin))
+        .accessibilityLabel(Self.shown(origin) + launchSuffix(origin))
         .accessibilityValue(status.text)
         .accessibilityIdentifier(id)
         .disabled(!status.selectable)

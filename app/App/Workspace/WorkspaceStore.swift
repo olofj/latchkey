@@ -85,8 +85,16 @@ struct WorkspaceDefinition: Codable, Identifiable {
     /// first, at most `knownGatewaysCap`. Origins only (`https://host[:port]`,
     /// as `GatewayAddress.origin(of:)` makes them): never a path or a query,
     /// so a pasted sign-in link cannot leave a token here (R2). Absent in
-    /// every file written before F5; read it through `knownGatewayOrigins`.
+    /// every file written before F5. Since F30 it is read only to migrate
+    /// (`migrateGatewayList`) and then cleared; read the list through
+    /// `knownGatewayOrigins`.
     var knownGateways: [String]?
+    /// F30: the remembered gateways in the owner's order, the chips' order.
+    /// A switch never reorders it. Absent before F30.
+    var gateways: [String]?
+    /// F30: the gateway a cold launch opens. Set by the owner only (and for
+    /// the first gateway ever); a switch never changes it. Absent before F30.
+    var defaultGateway: String?
 
     /// The on-disk keys, unchanged. Named so the tolerant `init(from:)` below
     /// and the synthesized `encode(to:)` agree. **A new field goes here, in
@@ -94,7 +102,8 @@ struct WorkspaceDefinition: Codable, Identifiable {
     /// see the decoding rules on `init(from:)`.
     enum CodingKeys: String, CodingKey {
         case id, displayName, hostname, homePageURL, controlURL, ephemeral,
-             dataStoreUUID, lastKnownIdentity, hasEverConnected, allowWidgetCDNs, knownGateways
+             dataStoreUUID, lastKnownIdentity, hasEverConnected, allowWidgetCDNs, knownGateways,
+             gateways, defaultGateway
     }
 
     static let defaultDisplayName = "Latchkey"
@@ -181,37 +190,145 @@ struct WorkspaceDefinition: Codable, Identifiable {
     }
 }
 
-/// F5 §7: the switcher's remembered gateways.
+/// F5 §7, F30: the remembered gateways, in the owner's order, and the one a
+/// cold launch opens. Pure, so `scripts/test-workspace-store.sh` pins it.
 extension WorkspaceDefinition {
     static let knownGatewaysCap = 8
 
-    /// The known gateways, most recent first. A file from before F5 has no
-    /// list: it is seeded with the current gateway, so an upgrade shows
-    /// one known gateway. Only https origins are kept, whatever the file
-    /// holds (ATS allows nothing else, R28).
+    /// The known gateways in the owner's order. Before `migrateGatewayList`
+    /// has run, the order it would produce. Only https origins are kept,
+    /// whatever the file holds (ATS allows nothing else, R28).
     var knownGatewayOrigins: [String] {
-        let stored = knownGateways ?? [homePageURL]
-        var seen = Set<String>()
-        return stored.compactMap(Self.knownOrigin).filter { seen.insert($0).inserted }
-            .prefix(Self.knownGatewaysCap).map { $0 }
+        Self.normalized(gateways ?? migratedOrder)
     }
 
-    /// Puts `origin` at the front of the list, capped.
+    /// The default, if it is (still) one of the known gateways.
+    var defaultGatewayOrigin: String? {
+        guard let d = defaultGateway.flatMap(Self.knownOrigin), knownGatewayOrigins.contains(d) else { return nil }
+        return d
+    }
+
+    /// What a cold launch opens: the default, else the gateway last in use.
+    /// Before F30 it was always the latter (`homePageURL`, which every switch
+    /// rewrites): that is how an added gateway took over the launch.
+    var launchGateway: String { defaultGatewayOrigin ?? homePageURL }
+
+    /// F30 §5: a definition from before F30 keeps today's chip order (by
+    /// name, the gateway in use among them) and takes as its default the
+    /// gateway in use, which is what this launch would have opened anyway.
+    /// Idempotent; true when anything changed.
+    @discardableResult
+    mutating func migrateGatewayList() -> Bool {
+        var changed = false
+        if gateways == nil {
+            gateways = Self.normalized(migratedOrder)
+            knownGateways = nil
+            changed = true
+        }
+        if defaultGatewayOrigin == nil {
+            let list = knownGatewayOrigins
+            let inUse = Self.knownOrigin(homePageURL).flatMap { list.contains($0) ? $0 : nil }
+            let chosen = inUse ?? list.first
+            if defaultGateway != chosen {
+                defaultGateway = chosen
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// The legacy (F5) list and the gateway in use, by name: F22's order.
+    private var migratedOrder: [String] {
+        var all = knownGateways ?? []
+        all.append(homePageURL)
+        return Self.normalized(all).sorted { Self.unschemed($0) < Self.unschemed($1) }
+    }
+
+    /// Remembers `origin`. One already known moves nowhere (a switch must not
+    /// reorder the row, issue #7); a new one goes at the end, and the first
+    /// ever is the default too. Past the cap, the last entry that is neither
+    /// the default nor the new one is dropped.
     mutating func rememberGateway(_ origin: String) {
         guard let origin = Self.knownOrigin(origin) else { return }
-        knownGateways = Array(([origin] + knownGatewayOrigins.filter { $0 != origin })
-            .prefix(Self.knownGatewaysCap))
+        var list = knownGatewayOrigins
+        guard !list.contains(origin) else { return }
+        list.append(origin)
+        if list.count > Self.knownGatewaysCap,
+           let drop = list.indices.dropLast().last(where: { list[$0] != defaultGatewayOrigin }) {
+            logger.log("Gateway list full: \(list[drop]) dropped for \(origin)")
+            list.remove(at: drop)
+        }
+        gateways = list
+        knownGateways = nil
+        if defaultGatewayOrigin == nil { defaultGateway = list.first }
     }
 
-    /// Takes `origin` off the list.
+    /// Takes `origin` off the list. The default's place goes to the first left.
     mutating func forgetGateway(_ origin: String) {
-        knownGateways = knownGatewayOrigins.filter { $0 != Self.knownOrigin(origin) }
+        let target = Self.knownOrigin(origin)
+        let wasDefault = target != nil && target == defaultGatewayOrigin
+        gateways = knownGatewayOrigins.filter { $0 != target }
+        knownGateways = nil
+        if wasDefault || defaultGatewayOrigin == nil { defaultGateway = gateways?.first }
+    }
+
+    /// Makes `origin` the gateway a cold launch opens.
+    mutating func setDefaultGateway(_ origin: String) {
+        guard let origin = Self.knownOrigin(origin) else { return }
+        rememberGateway(origin)
+        guard knownGatewayOrigins.contains(origin) else { return }
+        defaultGateway = origin
+    }
+
+    /// Moves `origin` one place earlier (-1) or later (+1). No-op at an end.
+    mutating func moveGateway(_ origin: String, by offset: Int) {
+        var list = knownGatewayOrigins
+        guard let from = list.firstIndex(of: origin) else { return }
+        let to = from + offset
+        guard list.indices.contains(to) else { return }
+        list.swapAt(from, to)
+        gateways = list
+        knownGateways = nil
+    }
+
+    /// SwiftUI's `move(fromOffsets:toOffset:)`, for Settings' Edit mode:
+    /// `destination` is an index in the list before the move.
+    mutating func moveGateways(from source: [Int], to destination: Int) {
+        var list = knownGatewayOrigins
+        let picked = source.sorted().filter { list.indices.contains($0) }
+        guard !picked.isEmpty, (0...list.count).contains(destination) else { return }
+        let moving = picked.map { list[$0] }
+        let before = picked.filter { $0 < destination }.count
+        for i in picked.reversed() { list.remove(at: i) }
+        list.insert(contentsOf: moving, at: destination - before)
+        gateways = list
+        knownGateways = nil
+    }
+
+    /// Where the page goes when `origin` is forgotten while `current` is in
+    /// use: nowhere new if it is not the one in use; else the default if that
+    /// is not the one forgotten; else the first left; else "" (the picker).
+    func gatewayAfterForgetting(_ origin: String, current: String) -> String {
+        guard let target = Self.knownOrigin(origin), target == Self.knownOrigin(current) else { return current }
+        if let d = defaultGatewayOrigin, d != target { return d }
+        return knownGatewayOrigins.first { $0 != target } ?? ""
     }
 
     /// `raw` as an https origin, or nil.
     static func knownOrigin(_ raw: String) -> String? {
         guard let origin = GatewayAddress.origin(of: raw), origin.hasPrefix("https://") else { return nil }
         return origin
+    }
+
+    /// https origins, each once, capped.
+    private static func normalized(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        return Array(raw.compactMap(knownOrigin).filter { seen.insert($0).inserted }.prefix(knownGatewaysCap))
+    }
+
+    /// `host[:port]`, as the chips and Settings name a gateway.
+    private static func unschemed(_ origin: String) -> String {
+        origin.replacingOccurrences(of: "https://", with: "")
     }
 }
 
@@ -345,6 +462,21 @@ extension WorkspaceDefinition {
         } catch {
             self.knownGateways = nil
             notes?.repaired("\(id): knownGateways is not a list of strings; the list starts again")
+        }
+
+        // F30: absent before F30, and not a repair (`migrateGatewayList`
+        // fills both). A wrong shape is dropped and migrated again.
+        do {
+            self.gateways = try c.decodeIfPresent([String].self, forKey: .gateways)
+        } catch {
+            self.gateways = nil
+            notes?.repaired("\(id): gateways is not a list of strings; the order is rebuilt by name")
+        }
+        do {
+            self.defaultGateway = try c.decodeIfPresent(String.self, forKey: .defaultGateway)
+        } catch {
+            self.defaultGateway = nil
+            notes?.repaired("\(id): defaultGateway is not a string; the gateway in use becomes the default")
         }
     }
 

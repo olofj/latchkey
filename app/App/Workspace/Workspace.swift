@@ -109,7 +109,12 @@ final class Workspace: ObservableObject, Identifiable {
         // Reduce whatever was stored to something that cannot carry a
         // credential (R2). A build before R2 could have persisted a pasted
         // sign-in URL here; the observer below writes the cleaned value back.
-        self.homePage = HomePage(url: GatewayAddress.persistable(definition.homePageURL))
+        // F30: a cold launch opens the owner's default, not the gateway last
+        // in use (which is what `homePageURL` is: every switch rewrites it).
+        self.homePage = HomePage(url: GatewayAddress.persistable(definition.launchGateway))
+        if definition.launchGateway != definition.homePageURL {
+            logger.log("Launch: opening \(definition.launchGateway) (the default; last in use \(definition.homePageURL.isEmpty ? "none" : definition.homePageURL))")
+        }
         self.dataStore = WKWebsiteDataStore(forIdentifier: definition.dataStoreUUID)
 
         // A session check the page could not answer twice is the manager's
@@ -177,10 +182,10 @@ final class Workspace: ObservableObject, Identifiable {
         manager.setHostName(trimmed)
     }
 
-    /// Makes `origin` the gateway and loads it (M5).
+    /// Makes `origin` the gateway and loads it (M5). F30: the default is
+    /// not touched, and a known gateway keeps its place in the list.
     func selectGateway(_ origin: String) {
         logger.log("Gateway chosen: \(origin)")
-        // F5 §7: remembered for Settings' switcher, most recent first.
         definition.rememberGateway(origin)
         onChange?(definition)
         setHomePage(origin)
@@ -189,12 +194,53 @@ final class Workspace: ObservableObject, Identifiable {
         tabManager.reopenHomeTab()
     }
 
-    /// F5 §7: takes a gateway off the switcher's list. The current one stays
-    /// the gateway; it is simply not remembered until chosen again.
+    // MARK: - F30: editing the gateway list
+    //
+    // The one set of actions every surface calls: the chips' long-press menu,
+    // Settings' rows and Edit mode, and F28's chip menu when it is built.
+
+    /// The gateway a cold launch opens.
+    func makeDefaultGateway(_ origin: String) {
+        definition.setDefaultGateway(origin)
+        logger.log("Gateway default: \(definition.defaultGatewayOrigin ?? "none")")
+        onChange?(definition)
+    }
+
+    /// One place earlier (-1) or later (+1) in the chips' order.
+    func moveGateway(_ origin: String, by offset: Int) {
+        definition.moveGateway(origin, by: offset)
+        logger.log("Gateway order: \(definition.knownGatewayOrigins.map(GatewayChipState.shortName).joined(separator: ", "))")
+        onChange?(definition)
+    }
+
+    /// Settings' Edit mode drag.
+    func moveGateways(from source: [Int], to destination: Int) {
+        definition.moveGateways(from: source, to: destination)
+        logger.log("Gateway order: \(definition.knownGatewayOrigins.map(GatewayChipState.shortName).joined(separator: ", "))")
+        onChange?(definition)
+    }
+
+    /// Takes a gateway off the list (F5 §7, issue #14). The one in use is
+    /// left first: for the default, or the first left, or the picker when
+    /// none is (`gatewayAfterForgetting`). A forgotten default hands its
+    /// place to the first gateway left.
     func forgetGateway(_ origin: String) {
-        logger.log("Gateway forgotten: \(origin)")
+        let current = homePage.url
+        let next = definition.gatewayAfterForgetting(origin, current: current)
         definition.forgetGateway(origin)
         onChange?(definition)
+        guard next != current else {
+            logger.log("Gateway forgotten: \(origin)")
+            return
+        }
+        logger.log("Gateway forgotten: \(origin) (in use; switching to \(next.isEmpty ? "the picker" : next))")
+        if next.isEmpty {
+            setHomePage("")
+            session.reset()
+            tabManager.reopenHomeTab()
+        } else {
+            selectGateway(next)
+        }
     }
 
     /// F6 §4.1a: *Allow widget CDNs*. The page is reopened, so the next load

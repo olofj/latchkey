@@ -3911,3 +3911,26 @@ helper read its baseline from `share-last-result`, which by then held the
 result. Callers whose send is not a tap now name the labels that came
 before (`after:`). That was a test bug, not an app bug. F27's
 "38/39, the same test in both trees" was this failure.
+
+## 2026-12-06 — The launch gateway is the owner's default (F30)
+
+**Decision:** `WorkspaceDefinition` keeps the remembered gateways in the
+owner's order (`gateways`) and a `defaultGateway`; a cold launch opens the
+default, and no switch, addition or share changes it. A gateway in use can
+be forgotten (it switches away first). When the default does not answer at
+launch, the launch still opens it and F4 shows the failure; nothing falls
+back by itself. No marker on the default chip.
+
+**Why:** there was no default. A launch opened `homePageURL`
+(`Workspace.swift:112`), the gateway in use, which every switch rewrites
+(`selectGateway`, `:181-190`), so adding bh-vm through + made it the launch
+gateway (Olof, 2026-12-06). Automatic fallback was declined: a sleeping
+machine usually answers seconds later, the share sheet posts to the gateway
+in use, and a fallback would have to probe every gateway before showing
+anything. The chip mark was declined for width (issue #7). Issue #14 closes
+with it.
+
+**Evidence:** host tests, each shown to fail by a mutation (F30 §9). L1
+tests written and compiled; not run, as no simulator runtime is usable from
+the agent's host context (F30 §9).
+

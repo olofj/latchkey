@@ -411,19 +411,20 @@ do {
     }
 }
 
-print("== known gateways (F5 §7, §8)")
+print("== known gateways (F5 §7, §8; F30 order)")
 do {
     let dir = root.appending(path: "known")
     try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let file = dir.appending(path: "workspaces.json")
     var d = WorkspaceDefinition.makeDefault()
     d.homePageURL = "https://gw.example.ts.net"
+    d.migrateGatewayList()
     d.rememberGateway("https://b.example.ts.net:8443/?token=SECRET")
     d.rememberGateway("https://a.example.ts.net/chat")
     d.rememberGateway("https://b.example.ts.net:8443")
-    expect(d.knownGatewayOrigins == ["https://b.example.ts.net:8443", "https://a.example.ts.net", "https://gw.example.ts.net"],
-           "most recent first, one entry per origin, the pre-F5 current gateway kept: \(d.knownGatewayOrigins)")
-    expect(!(d.knownGateways ?? []).contains { $0.contains("token") || $0.contains("/chat") },
+    expect(d.knownGatewayOrigins == ["https://gw.example.ts.net", "https://b.example.ts.net:8443", "https://a.example.ts.net"],
+           "in the order added, one entry per origin, the gateway in use first: \(d.knownGatewayOrigins)")
+    expect(!(d.gateways ?? []).contains { $0.contains("token") || $0.contains("/chat") },
            "origins only: no path, no query, no token (R2)")
     d.rememberGateway("http://plain.example.ts.net")
     expect(!d.knownGatewayOrigins.contains { $0.hasPrefix("http:") }, "an http origin is never remembered (R28)")
@@ -431,15 +432,142 @@ do {
     let saved = WorkspaceStore.save([d], activeId: d.id, to: file)
     if case .loaded(let ws, _, let repairs, _) = WorkspaceStore.load(from: file), ws.count == 1 {
         let back = ws[0]
-        expect(saved && back.knownGateways?.count == 8 && back.knownGatewayOrigins.first == "https://g8.example.ts.net"
-               && back.knownGatewayOrigins.last == "https://g1.example.ts.net" && repairs.isEmpty,
-               "a list of 9 is kept as the 8 most recent, and survives save → load: \(back.knownGatewayOrigins)")
+        expect(saved && back.knownGatewayOrigins.count == 8 && back.knownGatewayOrigins.first == "https://gw.example.ts.net"
+               && back.knownGatewayOrigins.last == "https://g8.example.ts.net" && repairs.isEmpty,
+               "past 8, the newest is kept, the default stays, and it survives save → load: \(back.knownGatewayOrigins)")
         var f = back
-        f.forgetGateway("https://g5.example.ts.net")
-        expect(f.knownGatewayOrigins.count == 7 && !f.knownGatewayOrigins.contains("https://g5.example.ts.net"),
+        f.forgetGateway("https://a.example.ts.net")
+        expect(f.knownGatewayOrigins.count == 7 && !f.knownGatewayOrigins.contains("https://a.example.ts.net"),
                "forgetting removes one and only one")
     } else {
-        expect(false, "a list of 9 is kept as the 8 most recent, and survives save → load")
+        expect(false, "past 8, the newest is kept, and it survives save → load")
+    }
+}
+
+print("== F30: the owner's order and the default")
+do {
+    let chonk = "https://chonk.example.ts.net", bh = "https://bh-vm.example.ts.net",
+        alpha = "https://alpha.example.ts.net", mac = "https://mac-studio.example.ts.net"
+
+    // Migration from a pre-F30 file: recency list, bh-vm in use.
+    var old = WorkspaceDefinition.makeDefault()
+    old.homePageURL = chonk
+    old.knownGateways = [chonk, mac, bh]   // most recent first, not by name
+    expect(old.launchGateway == chonk, "before migrating, a launch opens the gateway last in use (the bug's behaviour)")
+    var m = old
+    expect(m.migrateGatewayList(), "a pre-F30 definition migrates")
+    expect(m.knownGatewayOrigins == [bh, chonk, mac],
+           "migration keeps the chips' order, by name: \(m.knownGatewayOrigins)")
+    expect(m.defaultGatewayOrigin == chonk && m.launchGateway == chonk,
+           "and the default is what this launch would have opened: \(String(describing: m.defaultGatewayOrigin))")
+    expect(m.knownGateways == nil, "the legacy list is cleared")
+    expect(!m.migrateGatewayList(), "migration is idempotent")
+
+    // The reported bug: chonk the default, bh-vm added and used.
+    var d = WorkspaceDefinition.makeDefault()
+    d.migrateGatewayList()
+    d.homePageURL = chonk
+    d.rememberGateway(chonk)
+    expect(d.defaultGatewayOrigin == chonk, "the first gateway ever is the default")
+    d.rememberGateway(mac)
+    d.rememberGateway(bh)          // added through +: a switch
+    d.homePageURL = bh
+    expect(d.knownGatewayOrigins == [chonk, mac, bh], "a new gateway goes at the end: \(d.knownGatewayOrigins)")
+    expect(d.defaultGatewayOrigin == chonk, "adding bh-vm leaves chonk the default")
+    expect(d.launchGateway == chonk, "and a launch opens chonk, not bh-vm, the gateway last in use")
+    d.rememberGateway(mac)         // a switch to a known gateway
+    d.homePageURL = mac
+    expect(d.knownGatewayOrigins == [chonk, mac, bh] && d.launchGateway == chonk,
+           "a switch reorders nothing and changes no default")
+
+    // Default.
+    d.setDefaultGateway(bh)
+    expect(d.defaultGatewayOrigin == bh && d.launchGateway == bh, "Open on Launch sets it")
+    d.setDefaultGateway(alpha)
+    expect(d.defaultGatewayOrigin == alpha && d.knownGatewayOrigins.last == alpha,
+           "a default not yet known is remembered too")
+    d.forgetGateway(alpha)
+    expect(d.defaultGatewayOrigin == chonk, "forgetting the default hands it to the first left: \(String(describing: d.defaultGatewayOrigin))")
+
+    // Moves.
+    var mv = d
+    mv.moveGateway(chonk, by: -1)
+    expect(mv.knownGatewayOrigins == [chonk, mac, bh], "Move Left at the start does nothing")
+    mv.moveGateway(bh, by: 1)
+    expect(mv.knownGatewayOrigins == [chonk, mac, bh], "Move Right at the end does nothing")
+    mv.moveGateway(chonk, by: 1)
+    expect(mv.knownGatewayOrigins == [mac, chonk, bh], "Move Right swaps with the next: \(mv.knownGatewayOrigins)")
+    mv.moveGateway(bh, by: -1)
+    expect(mv.knownGatewayOrigins == [mac, bh, chonk], "Move Left swaps with the previous: \(mv.knownGatewayOrigins)")
+    expect(mv.defaultGatewayOrigin == chonk, "moving changes no default")
+    // SwiftUI's move(fromOffsets:toOffset:): [a,b,c] moving 0 to 3 is [b,c,a].
+    var e = d
+    e.moveGateways(from: [0], to: 3)
+    expect(e.knownGatewayOrigins == [mac, bh, chonk], "Edit: the first dragged past the end: \(e.knownGatewayOrigins)")
+    e.moveGateways(from: [2], to: 0)
+    expect(e.knownGatewayOrigins == [chonk, mac, bh], "Edit: the last dragged to the top: \(e.knownGatewayOrigins)")
+    var mid = e
+    mid.moveGateways(from: [0], to: 2)
+    expect(mid.knownGatewayOrigins == [mac, chonk, bh], "Edit: the first dragged below the second: \(mid.knownGatewayOrigins)")
+    e.moveGateways(from: [0, 2], to: 2)
+    expect(e.knownGatewayOrigins == [mac, chonk, bh], "Edit: two dragged together keep their order: \(e.knownGatewayOrigins)")
+
+    // Where the page goes when the gateway in use is forgotten.
+    expect(d.gatewayAfterForgetting(bh, current: mac) == mac, "forgetting another gateway moves nothing")
+    expect(d.gatewayAfterForgetting(mac, current: mac) == chonk, "forgetting the one in use goes to the default")
+    expect(mv.gatewayAfterForgetting(bh, current: bh) == chonk,
+           "to the default even when it is not the first chip (\(mv.knownGatewayOrigins))")
+    expect(d.gatewayAfterForgetting(chonk, current: chonk) == mac,
+           "forgetting the in-use default goes to the first left")
+    var one = WorkspaceDefinition.makeDefault()
+    one.homePageURL = chonk
+    one.migrateGatewayList()
+    expect(one.gatewayAfterForgetting(chonk, current: chonk) == "", "forgetting the last goes to the picker")
+    one.forgetGateway(chonk)
+    expect(one.knownGatewayOrigins.isEmpty && one.defaultGatewayOrigin == nil && one.launchGateway == chonk,
+           "with none left there is no default, and a launch has only the gateway last in use")
+
+    // A full list keeps the default.
+    var full = WorkspaceDefinition.makeDefault()
+    full.migrateGatewayList()
+    for i in 0..<8 { full.rememberGateway("https://g\(i).example.ts.net") }
+    full.setDefaultGateway("https://g7.example.ts.net")
+    full.rememberGateway(chonk)
+    expect(full.knownGatewayOrigins.count == 8 && full.defaultGatewayOrigin == "https://g7.example.ts.net"
+           && full.knownGatewayOrigins.last == chonk && !full.knownGatewayOrigins.contains("https://g6.example.ts.net"),
+           "a ninth drops the last that is not the default: \(full.knownGatewayOrigins)")
+
+    // Round trip and the decoder.
+    let dir = root.appending(path: "f30")
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appending(path: "workspaces.json")
+    WorkspaceStore.save([mv], activeId: mv.id, to: file)
+    if case .loaded(let ws, _, let repairs, _) = WorkspaceStore.load(from: file), ws.count == 1 {
+        expect(ws[0].knownGatewayOrigins == [mac, bh, chonk] && ws[0].defaultGatewayOrigin == chonk && repairs.isEmpty,
+               "order and default survive save → load")
+    } else {
+        expect(false, "order and default survive save → load")
+    }
+    let legacy = doc([entry(set: ["homePageURL": "\"\(bh)\""],
+                            extra: [("knownGateways", "[\"\(chonk)\", \"\(bh)\"]")])])
+    try! Data(legacy.utf8).write(to: file)
+    if case .loaded(let ws, _, let repairs, _) = WorkspaceStore.load(from: file), ws.count == 1 {
+        var w = ws[0]
+        expect(w.gateways == nil && w.defaultGateway == nil && repairs.isEmpty,
+               "a pre-F30 file decodes with neither key, and that is not a repair")
+        w.migrateGatewayList()
+        expect(w.knownGatewayOrigins == [bh, chonk] && w.defaultGatewayOrigin == bh,
+               "and migrates: by name, the gateway in use the default")
+    } else {
+        expect(false, "a pre-F30 file decodes")
+    }
+    let wrong = doc([entry(extra: [("gateways", "7"), ("defaultGateway", "[1]")])])
+    try! Data(wrong.utf8).write(to: file)
+    if case .loaded(let ws, _, let repairs, _) = WorkspaceStore.load(from: file), ws.count == 1 {
+        expect(ws[0].gateways == nil && ws[0].defaultGateway == nil && repairs.count == 2,
+               "wrong types are dropped and noted, the entry kept: \(repairs)")
+    } else {
+        expect(false, "wrong types are dropped, the entry kept")
     }
 }
 
