@@ -27,7 +27,7 @@ if ! xcrun swiftc -O -swift-version 6 -strict-concurrency=complete -default-isol
         App/Browser/TailnetHostnameQualifier.swift App/Browser/ContentProcessRecovery.swift \
         App/Browser/PageState.swift App/Browser/PageFailureText.swift \
         App/Browser/ContentRules.swift App/Browser/ContentRulesInstaller.swift \
-        App/Browser/AppBarRetraction.swift App/Browser/AppBarController.swift \
+        App/Browser/AppBarRetraction.swift App/Browser/AppBarController.swift App/Browser/DashboardWebView.swift \
         App/Session/SessionManager.swift App/Session/TokenInput.swift App/Session/DashboardSignOut.swift \
         App/Discovery/GatewayCandidates.swift \
         App/Network/SocksRelayPolicy.swift App/Logging/LogRedaction.swift App/TestHooks.swift \
