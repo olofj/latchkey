@@ -172,6 +172,7 @@ private struct WorkspaceRoot: View {
                     tab: tab,
                     statusViewModel: statusViewModel,
                     session: workspace.session,
+                    settingsShowing: { showingSettings },
                     onSettings: { showingSettings = true }
                 )
             } else {
@@ -215,6 +216,9 @@ private struct DashboardContent: View {
     @ObservedObject var tab: BrowserTab
     @ObservedObject var statusViewModel: StatusViewModel
     @ObservedObject var session: SessionManager
+    /// F28: whether Settings is up, read live, so the menus present no
+    /// second sheet.
+    let settingsShowing: () -> Bool
     let onSettings: () -> Void
     @State private var showingGatewayPicker = false
     /// A gateway chosen in the Find sheet, applied once the sheet is gone:
@@ -346,21 +350,63 @@ private struct DashboardContent: View {
             .ignoresSafeArea()
         }
 #endif
+        // F28: this window's gateways and actions, for the menu bar.
+        .background {
+            gatewayTargetHost { target in
+                Color.clear.focusedSceneValue(\.gatewayCommands, target)
+            }
+        }
         // With the toolbar gone, these are the hardware-keyboard paths to
         // Settings (which owns the log viewer) and to a reload. Defined here
         // so they stay available regardless of what has focus inside the web
-        // content.
+        // content. On iPad the menu bar's commands carry them (F28), and a
+        // shortcut is registered once.
         .background {
 #if !os(macOS)
-            Group {
-                Button("Settings") { onSettings() }
-                    .keyboardShortcut(",", modifiers: .command)
-                Button("Reload") { tab.viewModel.reload() }
-                    .keyboardShortcut("r", modifiers: .command)
+            if !CommandShortcuts.inMenuBar {
+                Group {
+                    Button("Settings") { onSettings() }
+                        .keyboardShortcut(",", modifiers: .command)
+                    Button("Reload") { tab.viewModel.reload() }
+                        .keyboardShortcut("r", modifiers: .command)
+                }
+                .hidden()
             }
-            .hidden()
 #endif
         }
+    }
+
+    /// F28: no sheet over a sheet (F4 §4.7). A closure, read when a menu
+    /// item is chosen: `showingGatewayPicker` and the binding behind
+    /// `settingsShowing` are read from their storage, not from this render.
+    private var canPresent: () -> Bool {
+        let picker = $showingGatewayPicker
+        let settingsShowing = settingsShowing
+        let session = session
+        return { !picker.wrappedValue && !settingsShowing() && !session.isTokenSheetPresented }
+    }
+
+    private func gatewayTargetHost<C: View>(@ViewBuilder _ content: @escaping (GatewayCommandTarget?) -> C)
+        -> GatewayTargetHost<C> {
+        GatewayTargetHost(workspace: workspace, homePage: homePage, model: model, page: tab.viewModel,
+                          health: workspace.gatewayHealth, canPresent: canPresent,
+                          onFindGateways: { showingGatewayPicker = true },
+                          onSettings: onSettings, content: content)
+    }
+
+    /// F28: the wide bar's chip, which probes the others while it is shown,
+    /// as the row does.
+    private var gatewayChip: AnyView? {
+        guard !homePage.url.isEmpty else { return nil }
+        let model = model
+        let health = workspace.gatewayHealth
+        return AnyView(gatewayTargetHost { target in
+            if let target {
+                GatewayChipMenu(target: target)
+                    .gatewayHealthProbing(others: target.items.filter { !$0.isCurrent }.map(\.origin),
+                                          ready: GatewayRow.ready(model), health: health)
+            }
+        })
     }
 
     /// The sign-in button in the app bar. Keyed on the sheet being ON SCREEN,
@@ -389,6 +435,7 @@ private struct DashboardContent: View {
                      showsSignIn: showsSignIn,
                      pinnedForTrouble: session.originCheck == .refused,
                      gatewayRow: gatewayRow,
+                     gatewayChip: gatewayChip,
                      onFindGateways: { showingGatewayPicker = true },
                      onSignIn: { session.isTokenSheetPresented = true },
                      onSettings: onSettings) {
@@ -689,11 +736,64 @@ private struct GatewayRowHost: View {
                        nextAfterForgetting: { workspace.definition.gatewayAfterForgetting($0, current: workspace.homePage.url) },
                        onForget: { workspace.forgetGateway($0) },
                        page: tab.viewModel, tsnet: model, health: workspace.gatewayHealth,
-                       onSwitch: { origin in
-                guard origin != workspace.homePage.url, let host = URL(string: origin)?.host(),
-                      model.proxyPolicy?.matchingRule(for: host) != nil else { return }
-                workspace.selectGateway(origin)
-            })
+                       onSwitch: { switchGateway($0, workspace: workspace, model: model) })
         }
+    }
+}
+
+/// A chip's, or a menu item's, switch: the picker's own apply path, with the
+/// rule checked again first, as the state shown may be a moment old.
+private func switchGateway(_ origin: String, workspace: Workspace, model: TSNetModel) {
+    guard origin != workspace.homePage.url, let host = URL(string: origin)?.host(),
+          model.proxyPolicy?.matchingRule(for: host) != nil else { return }
+    workspace.selectGateway(origin)
+}
+
+/// F28: builds the window's `GatewayCommandTarget` from what the chip row
+/// reads (F22 §4), observing all of it, and hands it to `content`: the menu
+/// bar's focused value, or the wide bar's chip. nil with no gateway in use.
+private struct GatewayTargetHost<Content: View>: View {
+    @ObservedObject var workspace: Workspace
+    @ObservedObject var homePage: HomePage
+    @ObservedObject var model: TSNetModel
+    @ObservedObject var page: BrowserViewModel
+    @ObservedObject var health: GatewayHealth
+    let canPresent: () -> Bool
+    let onFindGateways: () -> Void
+    let onSettings: () -> Void
+    @ViewBuilder let content: (GatewayCommandTarget?) -> Content
+
+    var body: some View { content(target) }
+
+    private var target: GatewayCommandTarget? {
+        let current = homePage.url
+        let order = GatewayChipState.order(current: current, known: workspace.definition.knownGatewayOrigins)
+        guard !order.isEmpty else { return nil }
+        let policy = model.proxyPolicy
+        let items = GatewayMenuTable.items(
+            order: order, current: current, load: GatewayRow.load(page.pageState),
+            ready: policy?.hasPeerData == true,
+            carried: { origin in
+                let host = URL(string: origin)?.host() ?? ""
+                return !host.isEmpty && policy?.matchingRule(for: host) != nil
+            },
+            verdicts: health.verdicts)
+        let workspace = workspace
+        let model = model
+        let page = page
+        return GatewayCommandTarget(
+            items: items, current: current,
+            defaultOrigin: workspace.definition.defaultGatewayOrigin,
+            canPresent: canPresent,
+            select: { switchGateway($0, workspace: workspace, model: model) },
+            findGateways: { [canPresent] in if canPresent() { onFindGateways() } },
+            openSettings: { [canPresent] in if canPresent() { onSettings() } },
+            reload: { page.reload() },
+            listActions: GatewayListActions(makeDefault: { workspace.makeDefaultGateway($0) },
+                                            move: { workspace.moveGateway($0, by: $1) },
+                                            requestForget: { _ in },
+                                            editList: onSettings),
+            nextAfterForgetting: { workspace.definition.gatewayAfterForgetting($0, current: workspace.homePage.url) },
+            forget: { workspace.forgetGateway($0) })
     }
 }

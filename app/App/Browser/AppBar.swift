@@ -38,6 +38,9 @@ struct AppBarColumn<Content: View>: View {
     /// F22: the gateway row, for the bar's middle, or nil when there is no
     /// gateway in use.
     var gatewayRow: AnyView? = nil
+    /// F28: the wide bar's one chip and its menu, used in place of the row
+    /// (and the +, mute and gear) when the column is wide.
+    var gatewayChip: AnyView? = nil
     /// F22: the row's +, which opens Find gateways.
     var onFindGateways: () -> Void = {}
     let onSignIn: () -> Void
@@ -45,13 +48,27 @@ struct AppBarColumn<Content: View>: View {
     @ViewBuilder let content: Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// F28: the column's width, as last laid out; 0 until it has been.
+    @State private var columnWidth: Double = 0
 
     var body: some View {
         VStack(spacing: 0) {
             AppBar(model: model, retracted: controller.retracted, showsSignIn: showsSignIn,
-                   gatewayRow: gatewayRow, onFindGateways: onFindGateways,
+                   layout: AppBarLayout.style(columnWidth: columnWidth),
+                   gatewayRow: gatewayRow, gatewayChip: gatewayChip, onFindGateways: onFindGateways,
                    onSignIn: onSignIn, onSettings: onSettings)
             content
+        }
+        // F28: measured beside the column, not around the page, which must
+        // not be laid out again by a reader. Width changes on rotation and
+        // window resize only, never on scroll, so there is no hysteresis.
+        .background {
+            GeometryReader { geo in
+                Color.clear.onChange(of: geo.size.width, initial: true) { _, width in
+                    columnWidth = width
+                    AppLayoutMetrics.shared.columnWidth = width
+                }
+            }
         }
         // The page's own canvas colour behind the bar and the status-bar strip
         // above it (F9 §0.1), so bar, strip and page read as one surface. A
@@ -71,7 +88,9 @@ struct AppBar: View {
     @ObservedObject var model: BrowserViewModel
     let retracted: Bool
     let showsSignIn: Bool
+    var layout: AppBarLayout = .row
     var gatewayRow: AnyView? = nil
+    var gatewayChip: AnyView? = nil
     var onFindGateways: () -> Void = {}
     let onSignIn: () -> Void
     let onSettings: () -> Void
@@ -92,7 +111,17 @@ struct AppBar: View {
             if !retracted {
                 HStack(spacing: 8) {
                     ReturnToDashboardAffordance(model: model)
-                    if let gatewayRow {
+                    if layout == .chip, let gatewayChip {
+                        // F28: one chip, everything else in its menu. Sign-in
+                        // stays its own button: it must not hide in a menu.
+                        gatewayChip
+                        Spacer(minLength: 0)
+                        if showsSignIn {
+                            compactSignIn
+                                .layoutPriority(1)
+                                .transition(.opacity)
+                        }
+                    } else if let gatewayRow {
                         // F22: [chips] [Sign in] [+] [gear]. The row starts
                         // where it always starts and its chips are
                         // left-anchored; sign-in, when signed out, takes its
@@ -114,9 +143,11 @@ struct AppBar: View {
                         if showsSignIn { signIn }
                         Spacer(minLength: 0)
                     }
-                    // F25: the chirps' mute, left of the gear.
-                    ChirpMuteButton()
-                    settings
+                    if !(layout == .chip && gatewayChip != nil) {
+                        // F25: the chirps' mute, left of the gear.
+                        ChirpMuteButton()
+                        settings
+                    }
                 }
                 .padding(.horizontal, 6)
                 .frame(height: CGFloat(AppBarRetraction.barHeight))

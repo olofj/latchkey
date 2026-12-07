@@ -345,6 +345,10 @@ struct SettingsView: View {
                     .font(.subheadline)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("diagnostics-web-content-restarts")
+
+                    // F28 stage 0: what a wide screen reports, for the owner
+                    // to read off the Duo and the iPad.
+                    LayoutDiagnosticRow()
                 }
 
                 // Reset is the one way to leave the tailnet (R32 review): a

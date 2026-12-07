@@ -32,6 +32,17 @@ import Foundation
 import UIKit
 #endif
 
+/// F28 stage 0: what the layout line in Settings → Diagnostics reports,
+/// kept where Settings, a sheet with its own size, can read it when it
+/// opens. Not observed: the line is read once per Settings appearance.
+final class AppLayoutMetrics {
+    static let shared = AppLayoutMetrics()
+    /// The app bar's column, as last laid out.
+    var columnWidth: Double?
+    /// The page's last scroll-extent report (F15), in points.
+    var lastExtent: Double?
+}
+
 final class AppBarController: ObservableObject {
     @Published private(set) var retracted = AppBarRetraction().retracted
 
@@ -75,6 +86,8 @@ final class AppBarController: ObservableObject {
     var mayRetract: Bool { !pageCovered && !pinned && !Self.assistiveTechnologyRunning }
 
     func observe(_ sample: AppBarRetraction.Sample) {
+        // F28 stage 0: the layout line in Settings shows the last one.
+        if case .extent(let range) = sample { AppLayoutMetrics.shared.lastExtent = range }
         policy.mayRetract = mayRetract
         policy.observe(sample)
         publish()

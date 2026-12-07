@@ -70,17 +70,7 @@ struct GatewayRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gateway-row")
-        // Probes only while the row is on screen, and again every
-        // `freshFor` while it stays (F22 §4). Started again when the tailnet
-        // becomes ready: the row is often up before the node is, and a
-        // refresh then can probe nothing.
-        .task(id: Probing(origins: others, ready: ready)) {
-            while !Task.isCancelled {
-                health.refresh(others)
-                try? await Task.sleep(for: GatewayHealth.freshFor)
-            }
-        }
-        .onDisappear { health.stop() }
+        .gatewayHealthProbing(others: others, ready: ready, health: health)
         .gatewayForgetConfirmation(pending: $pendingForget, current: current,
                                    next: nextAfterForgetting, onForget: onForget)
     }
@@ -90,13 +80,11 @@ struct GatewayRow: View {
 
     private var others: [String] { origins.filter { $0 != current } }
 
-    private var ready: Bool {
-        tsnet.proxyConfiguration != nil && tsnet.proxyPolicy?.hasPeerData == true
-    }
+    private var ready: Bool { Self.ready(tsnet) }
 
-    private struct Probing: Equatable {
-        let origins: [String]
-        let ready: Bool
+    /// Whether the node can probe at all: a rule set with peer data.
+    static func ready(_ tsnet: TSNetModel) -> Bool {
+        tsnet.proxyConfiguration != nil && tsnet.proxyPolicy?.hasPeerData == true
     }
 
     private func state(_ origin: String) -> GatewayChipState {
@@ -160,9 +148,9 @@ private struct GatewayChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: Self.symbol(state.light))
+                Image(systemName: GatewayChipLook.symbol(state.light))
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(inUse ? Color.white : Self.color(state.light))
+                    .foregroundStyle(inUse ? Color.white : GatewayChipLook.color(state.light))
                     .frame(width: 12, height: 12)
                 let name = GatewayChipState.shortName(origin)
                 ZStack(alignment: .leading) {
@@ -181,12 +169,12 @@ private struct GatewayChip: View {
             // over any page colour, light or dark. Every chip keeps an outline.
             .background {
                 if inUse {
-                    RoundedRectangle(cornerRadius: 6).fill(Self.inUseFill)
+                    RoundedRectangle(cornerRadius: 6).fill(GatewayChipLook.inUseFill)
                 }
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(inUse ? Self.inUseFill : Color.secondary.opacity(0.35),
+                    .strokeBorder(inUse ? GatewayChipLook.inUseFill : Color.secondary.opacity(0.35),
                                   lineWidth: inUse ? 1.5 : 1)
             }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 6))
@@ -207,19 +195,23 @@ private struct GatewayChip: View {
         .accessibilityIdentifier("gateway-chip-\(GatewayChipState.shown(origin))")
     }
 
-    /// The accent a fifth of the way to black: white 12 pt text on the
-    /// system blue itself (#0088FF) is 3.6:1, under the 4.5:1 that small text
-    /// needs, and the audit says so. This is about 5:1, light and dark. The
-    /// accent is the system blue (the asset sets no colour), named as such:
-    /// `Color.accentColor` does not survive `mix` and renders grey.
-    static let inUseFill = Color.blue.mix(with: .black, by: 0.2)
-
     /// `.plain` without its disabled dimming: the chip decides its own look.
     private struct ChipButtonStyle: ButtonStyle {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
         }
     }
+}
+
+/// The chips' shared look, for the row's chips and the wide bar's chip
+/// (F28): the light's colour and shape, and the in-use fill.
+enum GatewayChipLook {
+    /// The accent a fifth of the way to black: white 12 pt text on the
+    /// system blue itself (#0088FF) is 3.6:1, under the 4.5:1 that small text
+    /// needs, and the audit says so. This is about 5:1, light and dark. The
+    /// accent is the system blue (the asset sets no colour), named as such:
+    /// `Color.accentColor` does not survive `mix` and renders grey.
+    static let inUseFill = Color.blue.mix(with: .black, by: 0.2)
 
     /// KiroCrew's `--ok`, `--warn`, `--danger` and `--muted`, as the system's
     /// own green, orange, red and grey, which adapt to light and dark.
@@ -241,4 +233,26 @@ private struct GatewayChip: View {
         case .muted: return "minus.circle.fill"
         }
     }
+}
+
+extension View {
+    /// Probes the other gateways only while the view is on screen, and again
+    /// every `freshFor` while it stays (F22 §4), for the row and the wide
+    /// bar's chip alike (F28). Started again when the tailnet becomes ready:
+    /// the bar is often up before the node is, and a refresh then can probe
+    /// nothing. Opening a menu probes nothing (F28 §3).
+    func gatewayHealthProbing(others: [String], ready: Bool, health: GatewayHealth) -> some View {
+        task(id: GatewayProbing(origins: others, ready: ready)) {
+            while !Task.isCancelled {
+                health.refresh(others)
+                try? await Task.sleep(for: GatewayHealth.freshFor)
+            }
+        }
+        .onDisappear { health.stop() }
+    }
+}
+
+private struct GatewayProbing: Equatable {
+    let origins: [String]
+    let ready: Bool
 }

@@ -90,6 +90,9 @@ struct LatchkeyApp: App {
                 ShareDelivery.shared.receive(url: url)
             }
         }
+        // F28: the iPad menu bar's Gateways menu, Settings… and View items,
+        // acting on the focused window.
+        .commands { GatewayCommands() }
         .onChange(of: scenePhase) { _, newPhase in
             // Don't fan scenePhase to WorkspaceManager in harness mode (there
             // is none); the harness manages its own node lifecycles.

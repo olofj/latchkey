@@ -1394,14 +1394,25 @@ final class OfflineHarnessTests: XCTestCase {
                            "\(name): the page starts at the safe-area top plus the bar, and no lower: "
                            + "webViewMinY=\(webFrame.minY) windowSafeTop=\(safeTop) barHeight=\(Self.appBarHeight)")
 
-            XCTAssertTrue(gear.appears(within: 5) && gear.isHittable,
-                          "\(name): the gear is on screen and tappable")
+            // F28: a phone in landscape is wide, and its bar is one chip
+            // whose menu holds Settings…; portrait keeps the gear.
+            let chipMenu = element(app, "gateway-chip-menu")
+            let wide = orientation.isLandscape && chipMenu.exists
+            XCTAssertTrue(wide ? chipMenu.isHittable : gear.appears(within: 5) && gear.isHittable,
+                          "\(name): the \(wide ? "chip menu" : "gear") is on screen and tappable")
             // F10 §4.3/§4.4, with the bar in and over it Settings. The
             // window's insets do not change under a sheet, so they are read
             // here, where the probe is not covered.
             let insets = try XCTUnwrap(safeInsets(app), "\(name): the window's insets")
             findings += try screenFindings(app, "dashboard \(name)", insets: insets)
-            gear.tap()
+            if wide {
+                chipMenu.tap()
+                let item = menuItem(app, "Settings…")
+                XCTAssertTrue(item.appears(within: 5), "\(name): the chip's menu has Settings…")
+                item.tap()
+            } else {
+                gear.tap()
+            }
             let settings = app.navigationBars["Settings"]
             XCTAssertTrue(settings.appears(within: 10), "\(name): the gear opens Settings")
             _ = app.settles(within: 5)
@@ -1977,6 +1988,165 @@ final class OfflineHarnessTests: XCTestCase {
         XCTAssertFalse(element(app, "gateway-switch-dash.tail-scale.ts.net").exists, "dash is no longer listed")
         XCTAssertEqual(element(app, "gateway-current").label, "Current gateway, opens on launch",
                        "and gw took the default")
+    }
+
+    // MARK: - F28: on wide screens, one gateway chip with a menu
+
+    static var onPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// Summons the bar when it may be retracted: a retracted bar has no
+    /// controls at all (F15), so this drags before it looks. A page that
+    /// scrolls (the fake does in landscape) has the bar away at rest.
+    private func revealBar(_ app: XCUIApplication, until id: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let target = element(app, id)
+        let web = app.webViews.firstMatch
+        for _ in 0..<4 where !(target.exists && target.isHittable) {
+            if web.exists { drag(web, dy: 240) } else { app.swipeDown() }
+            _ = target.appears(within: 2)
+        }
+        XCTAssertTrue(target.exists && target.isHittable, "\(id) is in the bar and reachable", file: file, line: line)
+    }
+
+    /// An item of an open menu, by its title. A SwiftUI menu's items do not
+    /// carry the identifiers set on them (F28 §9: L1 found none), so the
+    /// title is the handle.
+    private func menuItem(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+    }
+
+    /// Opens the wide bar's chip menu, summoning the bar first.
+    private func openChipMenu(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        revealBar(app, until: "gateway-chip-menu", file: file, line: line)
+        element(app, "gateway-chip-menu").tap()
+        XCTAssertTrue(menuItem(app, "Settings…").appears(within: 5), "the chip's menu opens",
+                      file: file, line: line)
+    }
+
+    /// F28 §6 testRotationSwitchesBarLayout, iPhone: portrait keeps F22's
+    /// row; landscape's column is wide, so the bar is one chip, with nothing
+    /// of ours on the page and the page at the bar's bottom; back in
+    /// portrait, the row. Shown to fail by forcing `.row` (the threshold
+    /// above every width): `gateway-chip-menu` never appears in landscape.
+    func testRotationSwitchesBarLayout() async throws {
+        try XCTSkipIf(Self.onPad, "an iPhone test: the iPad is wide in both orientations")
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = launch(gateway: Self.gateway, suffix: Self.tailnetSuffix, peers: ["dash", "gw"],
+                         extra: ["-UITestKnownGateways", "\(Self.gateway),\(Self.gwOrigin)", "-UITestReportSafeArea"])
+        defer { app.terminate() }
+        _ = try await waitForReport(host: "dash.tail-scale.ts.net", timeout: 40) { _ in true }
+        let web = app.webViews.firstMatch
+
+        revealBar(app, until: Self.dashChip)
+        XCTAssertTrue(element(app, "gateway-row").exists, "portrait: F22's row")
+        XCTAssertFalse(element(app, "gateway-chip-menu").exists, "portrait: no chip menu")
+        XCTAssertTrue(element(app, "settings-button").exists && element(app, "gateway-add").exists,
+                      "portrait: the gear and the + as before")
+
+        try await rotate(app, to: .landscapeLeft)
+        try await settle(app, web: web, landscape: true)
+        revealBar(app, until: "gateway-chip-menu")
+        XCTAssertFalse(element(app, "gateway-row").exists, "landscape: the row is gone")
+        XCTAssertFalse(element(app, "settings-button").exists, "landscape: the gear is in the menu")
+        XCTAssertFalse(element(app, "gateway-add").exists, "landscape: the + is in the menu")
+        XCTAssertFalse(element(app, "appbar.mute").exists, "landscape: the mute is in the menu")
+        XCTAssertEqual(element(app, "gateway-chip-menu").label, "Gateway, dash, connected")
+        try await settle(app, web: web, landscape: true)
+        let webFrame = web.frame
+        XCTAssertEqual(Double(webFrame.minY), windowSafeTop(app) + Self.appBarHeight, accuracy: 0.5,
+                       "landscape: the page starts at the bar's bottom, the bar still 44 pt")
+        let onThePage = try hittableControlsOverlapping(webFrame, in: app)
+        XCTAssertTrue(onThePage.isEmpty, "landscape: nothing of ours on the page: \(onThePage)")
+
+        try await rotate(app, to: .portrait)
+        try await settle(app, web: web, landscape: false)
+        revealBar(app, until: Self.dashChip)
+        XCTAssertTrue(element(app, "gateway-row").exists, "back in portrait: the row again")
+        XCTAssertFalse(element(app, "gateway-chip-menu").exists, "and no chip menu")
+    }
+
+    /// F28 §6 testWideBarIsOneChipWithAMenu, on whatever is wide here: an
+    /// iPad as it is, an iPhone in landscape. The menu holds every control
+    /// the row had: both gateways (dash checked and not choosable), Find
+    /// Gateways…, Reload, Mute, Settings…, and F30's items for dash.
+    /// Settings… opens Settings; choosing gw switches (the proxy journal's
+    /// CONNECT). Shown to fail by forcing `.row`: no `gateway-chip-menu`.
+    ///
+    /// On iPad, also testCommandNumberSwitchesGateway and the menu bar's
+    /// other shortcuts (the menu bar's code; whether a test can reveal the
+    /// bar itself is §9's): ⌘, opens Settings; ⇧⌘G opens the picker, and
+    /// with it up neither ⇧⌘G nor ⌘, presents another sheet; ⌃⌘2, gw's
+    /// position, switches. Shown to fail by dropping `.commands {
+    /// GatewayCommands() }`: ⌘, opens nothing.
+    func testWideBarIsOneChipWithAMenu() async throws {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = launchTwoGateways()
+        defer { app.terminate() }
+        _ = try await waitForReport(host: "dash.tail-scale.ts.net", timeout: 40) { _ in true }
+        if !Self.onPad {
+            try await rotate(app, to: .landscapeLeft)
+            try await settle(app, web: app.webViews.firstMatch, landscape: true)
+        }
+
+        openChipMenu(app)
+        for title in ["dash", "gw", "Find Gateways…", "Reload", "Mute Dashboard Sounds", "Settings…",
+                      "Opens on Launch"] {
+            XCTAssertTrue(menuItem(app, title).exists, "the chip's menu has \(title)")
+        }
+        // F30's other items run on below the fold on a phone in landscape,
+        // and a menu lays out only what is on screen; a drag over a menu
+        // selects rather than scrolls. The iPad's menu fits.
+        if Self.onPad {
+            for title in ["Move Down", "Forget"] {
+                XCTAssertTrue(menuItem(app, title).exists, "the chip's menu has \(title)")
+            }
+        }
+        XCTAssertFalse(menuItem(app, "dash").isEnabled, "the gateway in use is checked, not a switch")
+        menuItem(app, "Settings…").tap()
+        let settings = app.navigationBars["Settings"]
+        XCTAssertTrue(settings.appears(within: 10), "Settings… opens Settings")
+        settings.buttons["Done"].tap()
+        XCTAssertTrue(settings.disappears(within: 10))
+
+        if Self.onPad {
+            // A simulator routes a test's keys to the app on the first run
+            // after it boots and not on later ones (F28 §9): the suite boots
+            // it fresh for this test.
+            app.typeKey(",", modifierFlags: .command)
+            XCTAssertTrue(settings.appears(within: 10), "⌘, opens Settings")
+            settings.buttons["Done"].tap()
+            XCTAssertTrue(settings.disappears(within: 10))
+
+            app.typeKey("g", modifierFlags: [.command, .shift])
+            let picker = element(app, "gateway-picker")
+            XCTAssertTrue(picker.appears(within: 10), "⇧⌘G opens Find Gateways")
+            app.typeKey("g", modifierFlags: [.command, .shift])
+            app.typeKey(",", modifierFlags: .command)
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "gateway-picker").count, 1,
+                           "with the picker up, ⇧⌘G presents no second one")
+            XCTAssertFalse(settings.exists, "and ⌘, presents nothing more")
+            XCTAssertEqual(app.state, .runningForeground, "nor leaves for the system Settings app")
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists { cancel.tap() } else { app.swipeDown(velocity: .fast) }
+            XCTAssertTrue(picker.disappears(within: 10), "the picker closes")
+        }
+
+        _ = try await Self.post("\(Self.proxyControl)/reset")
+        if Self.onPad {
+            app.typeKey("2", modifierFlags: [.command, .control])
+        } else {
+            openChipMenu(app)
+            let gw = menuItem(app, "gw")
+            XCTAssertTrue(gw.isEnabled, "gw can be chosen")
+            gw.tap()
+        }
+        let connects = try await waitForConnect("gw.tail-scale.ts.net", timeout: 30)
+        XCTAssertTrue(connects.contains { $0.host == "gw.tail-scale.ts.net" },
+                      "\(Self.onPad ? "⌃⌘2" : "choosing gw in the chip menu") loads gw: \(connects)")
+        revealBar(app, until: "gateway-chip-menu")
+        XCTAssertTrue(element(app, "gateway-chip-menu").label.hasPrefix("Gateway, gw"),
+                      "the chip names gw: \(element(app, "gateway-chip-menu").label)")
     }
 
     // MARK: - F11 §6: the first screen says what this is
