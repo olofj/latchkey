@@ -192,7 +192,7 @@ extension XCTestCase {
             b["picker|Contrast|\(key)"] = contrast
         }
         b["picker|Text|gateway-manual-field"] = clipped
-        for key in ["settings-done-button", "hostname-rename-warning", "Gateway", "Name"] {
+        for key in ["settings-done-button", "gateway-edit", "hostname-rename-warning", "Gateway", "Name"] {
             b["settings|Contrast|\(key)"] = contrast
         }
         for key in ["dash.tail-scale.ts.net", "", "(no element)"] {

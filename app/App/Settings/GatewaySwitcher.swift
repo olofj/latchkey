@@ -160,9 +160,11 @@ struct GatewaySwitcherRows: View {
     private func defaultNote(_ origin: String) -> some View {
         Group {
             if origin == viewModel.defaultGateway {
+                // Not .secondary: in a row's Button label that is the tint,
+                // faded, and either is under 4.5:1 at caption size (F10).
                 Text("Opens on launch")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary)
                     .accessibilityIdentifier("gateway-default-note")
             }
         }

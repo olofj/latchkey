@@ -240,8 +240,14 @@ struct SettingsView: View {
                         Spacer()
                         // F30: drag to reorder the chips, the minus to forget.
                         if viewModel.knownGateways.count > 0 {
+                            // A caption-sized header button is under the
+                            // 44 pt hit area the accessibility audit asks;
+                            // the negative padding keeps the header's height.
                             EditButton()
                                 .font(.caption)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, -14)
                                 .accessibilityIdentifier("gateway-edit")
                         }
                     }
