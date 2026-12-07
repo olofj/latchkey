@@ -28,3 +28,7 @@ distinguished_name=dn
 subjectAltName=DNS:dash.tail-scale.ts.net,DNS:gw.tail-scale.ts.net,DNS:dash.localtest.me,DNS:localhost,IP:127.0.0.1,IP:::1,DNS:esm.sh,DNS:esm.sh.away.example,DNS:esm.shady.example,DNS:fonts.googleapis.com,DNS:fonts.gstatic.com
 extendedKeyUsage=serverAuth
 basicConstraints=CA:FALSE
+# Python 3.15's ssl rejects a leaf without these (CERTIFICATE_VERIFY_FAILED:
+# Missing Authority Key Identifier); `openssl x509 -req` adds neither unasked.
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid:always
