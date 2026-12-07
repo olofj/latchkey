@@ -95,50 +95,55 @@ struct GatewaySwitcherRows: View {
 
     /// F30: the gateway whose Forget… was chosen, while the dialog asks.
     @State private var pendingForget: String?
+    /// The row whose minus was tapped in Edit mode, showing its Delete.
+    @State private var confirmingDelete: String?
+    @Environment(\.editMode) private var editMode
+    private var editing: Bool { editMode?.wrappedValue.isEditing == true }
 
     var body: some View {
         Group {
             ForEach(Array(listed.enumerated()), id: \.element) { index, origin in
-                Group {
-                    if origin == current {
-                        currentRow(origin)
-                    } else {
-                        row(origin, status: status(origin), id: "gateway-switch-\(Self.shown(origin))")
+                if editing {
+                    editRow(origin)
+                } else {
+                    Group {
+                        if origin == current {
+                            currentRow(origin)
+                        } else {
+                            row(origin, status: status(origin), id: "gateway-switch-\(Self.shown(origin))")
+                        }
                     }
-                }
-                .contextMenu {
-                    GatewayMenuItems(origin: origin, isDefault: origin == viewModel.defaultGateway,
-                                     canMoveEarlier: index > 0, canMoveLater: index < listed.count - 1,
-                                     earlierWord: "Up", laterWord: "Down",
-                                     actions: GatewayListActions(
-                                        makeDefault: { viewModel.makeDefaultGateway($0) },
-                                        move: { viewModel.moveGateway($0, by: $1) },
-                                        requestForget: { pendingForget = $0 },
-                                        editList: nil))
-                }
-                .swipeActions(edge: .trailing) {
-                    // The one in use asks first: forgetting it switches the
-                    // page. Any other goes at once, as F5's swipe always did.
-                    Button("Forget", role: .destructive) {
-                        if origin == current { pendingForget = origin } else { viewModel.forgetGateway(origin) }
+                    .contextMenu {
+                        GatewayMenuItems(origin: origin, isDefault: origin == viewModel.defaultGateway,
+                                         canMoveEarlier: index > 0, canMoveLater: index < listed.count - 1,
+                                         earlierWord: "Up", laterWord: "Down",
+                                         actions: GatewayListActions(
+                                            makeDefault: { viewModel.makeDefaultGateway($0) },
+                                            move: { viewModel.moveGateway($0, by: $1) },
+                                            requestForget: { pendingForget = $0 },
+                                            editList: nil))
                     }
-                    .accessibilityIdentifier("gateway-forget-\(Self.shown(origin))")
-                }
-                .swipeActions(edge: .leading) {
-                    if origin != viewModel.defaultGateway {
-                        Button("Open on Launch") { viewModel.makeDefaultGateway(origin) }
-                            .tint(.blue)
-                            .accessibilityIdentifier("gateway-make-default-\(Self.shown(origin))")
+                    .swipeActions(edge: .trailing) {
+                        // The one in use asks first: forgetting it switches the
+                        // page. Any other goes at once, as F5's swipe always did.
+                        Button("Forget", role: .destructive) {
+                            if origin == current { pendingForget = origin } else { viewModel.forgetGateway(origin) }
+                        }
+                        .accessibilityIdentifier("gateway-forget-\(Self.shown(origin))")
+                    }
+                    .swipeActions(edge: .leading) {
+                        if origin != viewModel.defaultGateway {
+                            Button("Open on Launch") { viewModel.makeDefaultGateway(origin) }
+                                .tint(.blue)
+                                .accessibilityIdentifier("gateway-make-default-\(Self.shown(origin))")
+                        }
                     }
                 }
             }
-            // Edit mode: drag to reorder, the minus to forget (F30 §2). Edit,
-            // minus and Delete are already three steps: no dialog after them.
+            // Edit mode: drag to reorder, the row's own minus to forget (F30
+            // §2). No .onDelete: the system minus is an image, not a button,
+            // and a Button row folds it into itself, so its tap switched.
             .onMove { viewModel.moveGateways(from: $0, to: $1) }
-            .onDelete { offsets in
-                let doomed = offsets.map { listed[$0] }
-                for origin in doomed { viewModel.forgetGateway(origin) }
-            }
             ForEach(foundNew) { gateway in
                 row(gateway.origin, status: .answering, id: "gateway-found-\(gateway.displayName)")
             }
@@ -151,6 +156,7 @@ struct GatewaySwitcherRows: View {
             if sweeping { discovery.cancel() }
             sweeping = false
         }
+        .onChange(of: editing) { confirmingDelete = nil }
         .onChange(of: pickerShown) { _, shown in
             if shown { sweeping = false } else { sweepIfUseful() }
         }
@@ -189,6 +195,46 @@ struct GatewaySwitcherRows: View {
         .accessibilityLabel("Current gateway" + launchSuffix(origin))
         .accessibilityValue(Self.shown(origin))
         .accessibilityIdentifier("gateway-current")
+    }
+
+    /// A row in Edit mode: no tap of its own, a minus that shows Delete,
+    /// and Delete that forgets at once (Edit, minus and Delete are already
+    /// three steps). The one in use is forgotten too: the page switches away.
+    private func editRow(_ origin: String) -> some View {
+        let isCurrent = origin == current
+        return HStack(spacing: 8) {
+            Button {
+                withAnimation { confirmingDelete = confirmingDelete == origin ? nil : origin }
+            } label: {
+                Image(systemName: "minus.circle.fill")
+                    .foregroundStyle(.white, .red)
+                    .imageScale(.large)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            // Borderless, or the row's buttons all fire on any tap in it.
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Delete \(Self.shown(origin))")
+            .accessibilityIdentifier("gateway-delete-\(Self.shown(origin))")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.shown(origin))
+                    .font(.body.monospaced())
+                    .accessibilityLabel(isCurrent ? "Current gateway" + launchSuffix(origin)
+                                                  : Self.shown(origin) + launchSuffix(origin))
+                    .accessibilityValue(isCurrent ? Self.shown(origin) : "")
+                    .accessibilityIdentifier(isCurrent ? "gateway-current" : "gateway-switch-\(Self.shown(origin))")
+                defaultNote(origin)
+            }
+            Spacer()
+            if confirmingDelete == origin {
+                Button("Delete", role: .destructive) {
+                    confirmingDelete = nil
+                    viewModel.forgetGateway(origin)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+            }
+        }
     }
 
     private func row(_ origin: String, status: GatewaySwitchStatus, id: String) -> some View {
