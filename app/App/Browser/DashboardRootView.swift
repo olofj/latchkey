@@ -399,12 +399,13 @@ private struct DashboardContent: View {
     private var gatewayChip: AnyView? {
         guard !homePage.url.isEmpty else { return nil }
         let model = model
+        let page = tab.viewModel
         let health = workspace.gatewayHealth
         return AnyView(gatewayTargetHost { target in
             if let target {
                 GatewayChipMenu(target: target)
                     .gatewayHealthProbing(others: target.items.filter { !$0.isCurrent }.map(\.origin),
-                                          ready: GatewayRow.ready(model), health: health)
+                                          ready: GatewayRow.ready(model, page: page.pageState), health: health)
             }
         })
     }

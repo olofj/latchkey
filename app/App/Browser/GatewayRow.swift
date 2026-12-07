@@ -80,11 +80,16 @@ struct GatewayRow: View {
 
     private var others: [String] { origins.filter { $0 != current } }
 
-    private var ready: Bool { Self.ready(tsnet) }
+    private var ready: Bool { Self.ready(tsnet, page: page.pageState) }
 
-    /// Whether the node can probe at all: a rule set with peer data.
-    static func ready(_ tsnet: TSNetModel) -> Bool {
-        tsnet.proxyConfiguration != nil && tsnet.proxyPolicy?.hasPeerData == true
+    /// Whether to probe the others: the node can (a rule set with peer
+    /// data), and the page in use has committed or failed. Its own load
+    /// goes first: a launch dials the gateway it opens before any other
+    /// (F30 §2), and a probe does not compete with it on the proxy.
+    static func ready(_ tsnet: TSNetModel, page: PageState) -> Bool {
+        let load = Self.load(page)
+        return tsnet.proxyConfiguration != nil && tsnet.proxyPolicy?.hasPeerData == true
+            && (load == .committed || load == .failed)
     }
 
     private func state(_ origin: String) -> GatewayChipState {
